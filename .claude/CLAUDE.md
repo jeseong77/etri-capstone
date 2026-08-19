@@ -7,6 +7,8 @@
 - Prefer the smallest change that satisfies the verified requirement.
 - Do not add abstractions or edge-case handling without demonstrated present value.
 - Write code whose intent is clear from its names, structure, and types.
+- Write comments in plain language a ten-year-old could follow; explain the why, avoid jargon.
+- Keep each implementation as short and simple as the requirement allows.
 - Use readable formatting instead of dense one-line implementations.
 - Reuse established project patterns before introducing parallel implementations.
 - Keep responsibilities separated and avoid duplicated rules that can drift.
