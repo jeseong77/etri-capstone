@@ -20,7 +20,8 @@ DEFAULT_DB_NAME = "research.db"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS papers (
   id                     INTEGER PRIMARY KEY,
-  openalex_id            TEXT NOT NULL UNIQUE,
+  source                 TEXT NOT NULL,
+  external_id            TEXT NOT NULL UNIQUE,
   title                  TEXT NOT NULL,
   publication_year       INTEGER,
   authors                TEXT,
@@ -69,8 +70,11 @@ CREATE TABLE IF NOT EXISTS comparison_papers (
 );
 """
 
-# OpenAlex에서 받아오는 값들. 갱신할 때 이 칸만 덮어쓴다.
-OPENALEX_COLUMNS = (
+# 출처에서 받아오는 값들. 갱신할 때 이 칸만 덮어쓴다.
+# main_topic과 contribution은 여기 없다. 그 둘은 LLM이 쓴 해석이라
+# 지표를 다시 받아올 때 함께 지워지면 안 된다.
+SOURCE_COLUMNS = (
+    "source",
     "title",
     "publication_year",
     "authors",
@@ -162,21 +166,22 @@ def upsert_paper(fields: dict[str, Any]) -> int:
     values["topics"] = _dump_list(values.get("topics"))
     values["is_oa"] = 1 if values.get("is_oa") else 0
     values["fetched_at"] = now_iso()
+    values.setdefault("source", "openalex")
 
-    columns = ["openalex_id", *OPENALEX_COLUMNS, "fetched_at"]
+    columns = ["external_id", *SOURCE_COLUMNS, "fetched_at"]
     placeholders = ", ".join(":" + name for name in columns)
     updates = ", ".join(
-        "%s = excluded.%s" % (name, name) for name in (*OPENALEX_COLUMNS, "fetched_at")
+        "%s = excluded.%s" % (name, name) for name in (*SOURCE_COLUMNS, "fetched_at")
     )
     sql = (
         "INSERT INTO papers (%s) VALUES (%s) "
-        "ON CONFLICT(openalex_id) DO UPDATE SET %s"
+        "ON CONFLICT(external_id) DO UPDATE SET %s"
     ) % (", ".join(columns), placeholders, updates)
 
     with connect() as connection:
         connection.execute(sql, {name: values.get(name) for name in columns})
         row = connection.execute(
-            "SELECT id FROM papers WHERE openalex_id = ?", (values["openalex_id"],)
+            "SELECT id FROM papers WHERE external_id = ?", (values["external_id"],)
         ).fetchone()
     return int(row["id"])
 
@@ -236,8 +241,8 @@ def list_papers() -> dict[str, Any]:
     with connect() as connection:
         total = connection.execute("SELECT COUNT(*) AS n FROM papers").fetchone()["n"]
         rows = connection.execute(
-            "SELECT p.id AS paper_id, p.title, p.publication_year, p.cited_by_count, "
-            "p.main_topic, p.fetched_at, "
+            "SELECT p.id AS paper_id, p.source, p.title, p.publication_year, "
+            "p.cited_by_count, p.main_topic, p.fetched_at, "
             "(SELECT COUNT(*) FROM report_papers rp WHERE rp.paper_id = p.id) AS report_count "
             "FROM papers p ORDER BY p.fetched_at DESC LIMIT ?",
             (LIST_LIMIT,),
@@ -258,18 +263,6 @@ def delete_paper(paper_id: int) -> None:
         )
     with connect() as connection:
         connection.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
-
-
-def paper_ids_for_openalex_ids(openalex_ids: list[str]) -> list[int]:
-    with connect() as connection:
-        found = []
-        for openalex_id in openalex_ids:
-            row = connection.execute(
-                "SELECT id FROM papers WHERE openalex_id = ?", (openalex_id,)
-            ).fetchone()
-            if row:
-                found.append(int(row["id"]))
-    return found
 
 
 def save_report(title: str, body_markdown: str, paper_ids: list[int]) -> int:
@@ -443,9 +436,10 @@ def delete_comparison(comparison_id: int) -> None:
             raise NotFound("comparison_id %s 를 찾을 수 없습니다." % comparison_id)
 
 
-def all_openalex_ids() -> list[str]:
+def all_paper_refs() -> list[tuple[int, str, str]]:
+    """저장된 모든 논문의 (번호, 출처, 출처에서의 id)를 돌려준다."""
     with connect() as connection:
         rows = connection.execute(
-            "SELECT openalex_id FROM papers ORDER BY fetched_at ASC"
+            "SELECT id, source, external_id FROM papers ORDER BY fetched_at ASC"
         ).fetchall()
-    return [r["openalex_id"] for r in rows]
+    return [(int(r["id"]), r["source"], r["external_id"]) for r in rows]

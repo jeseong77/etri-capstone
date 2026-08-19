@@ -175,13 +175,16 @@ def author_names(authorships: list[dict[str, Any]]) -> list[str]:
 def _summarize(work: dict[str, Any]) -> dict[str, Any]:
     """검색 결과 목록에 쓸 짧은 형태로 줄인다."""
     location = work.get("primary_location") or {}
+    source = location.get("source") or {}
     return {
-        "openalex_id": short_id(work.get("id") or ""),
+        "source": "openalex",
+        "paper_ref": short_id(work.get("id") or ""),
         "title": work.get("display_name"),
         "publication_year": work.get("publication_year"),
         "authors": author_names(work.get("authorships") or []),
         "doi": work.get("doi"),
         "landing_page_url": location.get("landing_page_url"),
+        "venue": source.get("display_name"),
         "cited_by_count": work.get("cited_by_count"),
     }
 
@@ -193,6 +196,7 @@ def search(
     scope: str,
     from_year: int | None = None,
     to_year: int | None = None,
+    title_must_include: str | None = None,
     api_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """OpenAlex에서 논문을 찾는다.
@@ -212,6 +216,10 @@ def search(
         filters.append("title.search:" + query.replace(",", " "))
     else:
         params["search"] = query
+        # 제목에 반드시 들어가야 할 낱말을 함께 걸면 결과가 훨씬 정확해진다.
+        # 낱말만 겹치는 다른 분야가 섞이는 것을 막는다.
+        if title_must_include:
+            filters.append("title.search:" + title_must_include.replace(",", " "))
 
     year = _year_filter(from_year, to_year)
     if year:
@@ -296,7 +304,8 @@ def to_paper_fields(work: dict[str, Any]) -> dict[str, Any]:
     open_access = work.get("open_access") or {}
     topics = [t.get("display_name") for t in (work.get("topics") or [])[:3]]
     return {
-        "openalex_id": short_id(work.get("id") or ""),
+        "source": "openalex",
+        "external_id": short_id(work.get("id") or ""),
         "title": work.get("display_name"),
         "publication_year": work.get("publication_year"),
         "authors": author_names(work.get("authorships") or []),

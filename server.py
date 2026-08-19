@@ -21,9 +21,11 @@ from mcp_types import (
     TextContent,
 )
 
+import crossref
 import db
 import openalex
 import report_render
+import semantic_scholar
 
 DEFAULT_RESULT_LIMIT = 5
 MAX_RESULT_LIMIT = 10
@@ -51,7 +53,14 @@ def _guard(action: Callable[[], Any]) -> Any:
     """
     try:
         return action()
-    except (openalex.OpenAlexError, db.NotFound, db.Conflict, ValueError) as error:
+    except (
+        openalex.OpenAlexError,
+        crossref.CrossrefError,
+        semantic_scholar.SemanticScholarError,
+        db.NotFound,
+        db.Conflict,
+        ValueError,
+    ) as error:
         return {"error": str(error)}
 
 
@@ -59,10 +68,25 @@ def _clamp_limit(limit: int) -> int:
     return max(1, min(limit, MAX_RESULT_LIMIT))
 
 
-def _store_paper(openalex_id: str) -> int:
-    """OpenAlex에서 논문을 받아 저장하고 paper_id를 돌려준다."""
-    work = openalex.fetch_one(openalex_id, api_key=_api_key())
-    return db.upsert_paper(openalex.to_paper_fields(work))
+def _fetch_fields(paper_ref: str) -> dict[str, Any]:
+    """논문 식별자를 보고 알맞은 출처에서 받아온다.
+
+    W로 시작하면 OpenAlex의 id이고, 10. 으로 시작하면 DOI다.
+    DOI는 Crossref로 받는다. OpenAlex로도 받을 수 있지만 그쪽은
+    DOI 조회에 사용량을 쓰고 Crossref는 쓰지 않는다.
+    """
+    if openalex._looks_like_doi(paper_ref):
+        return crossref.fetch_one(paper_ref)
+    work = openalex.fetch_one(paper_ref, api_key=_api_key())
+    return openalex.to_paper_fields(work)
+
+
+def _store_paper(paper_ref: str) -> int:
+    """논문을 받아 저장하고 paper_id를 돌려준다."""
+    fields = _fetch_fields(paper_ref)
+    paper_id = db.upsert_paper(fields)
+    db.set_abstract(paper_id, fields.get("abstract"))
+    return paper_id
 
 
 def _store_papers(openalex_ids: list[str]) -> list[int]:
@@ -72,14 +96,98 @@ def _store_papers(openalex_ids: list[str]) -> list[int]:
     실패했을 때 앞의 몇 건만 저장된 채로 남아, 어떤 리포트도 참조하지 않는
     논문이 목록에 끼게 된다.
     """
-    works = [
-        openalex.fetch_one(openalex_id, api_key=_api_key())
-        for openalex_id in openalex_ids
-    ]
-    return [db.upsert_paper(openalex.to_paper_fields(work)) for work in works]
+    fetched = [_fetch_fields(paper_ref) for paper_ref in openalex_ids]
+    paper_ids = []
+    for fields in fetched:
+        paper_id = db.upsert_paper(fields)
+        db.set_abstract(paper_id, fields.get("abstract"))
+        paper_ids.append(paper_id)
+    return paper_ids
 
 
 # ---------------------------------------------------------------- 검색
+
+SOURCE_OPENALEX = "openalex"
+SOURCE_CROSSREF = "crossref"
+
+
+def _crossref_summary(fields: dict[str, Any]) -> dict[str, Any]:
+    """Crossref 결과를 검색 결과 목록 모양으로 줄인다."""
+    return {
+        "source": SOURCE_CROSSREF,
+        "paper_ref": fields["external_id"],
+        "title": fields["title"],
+        "publication_year": fields["publication_year"],
+        "authors": fields["authors"],
+        "doi": fields["doi"],
+        "landing_page_url": fields["landing_page_url"],
+        "venue": fields["venue"],
+        "cited_by_count": fields["cited_by_count"],
+    }
+
+
+def _search(
+    query: str,
+    limit: int,
+    *,
+    scope: str,
+    from_year: int | None,
+    to_year: int | None,
+    title_must_include: str | None,
+    source: str,
+) -> dict[str, Any]:
+    """정해진 출처에서 논문을 찾는다.
+
+    source가 auto면 OpenAlex를 먼저 쓰고, 실패하면 Crossref로 넘어간다.
+    OpenAlex는 하루 사용량이 있어서 다 쓰면 검색이 막히는데, Crossref는
+    사용량 제한이 없어 그때도 논문을 찾을 수 있다. 어느 쪽을 썼는지는
+    source_used에 담아 숨기지 않는다.
+    """
+    def from_openalex() -> list[dict[str, Any]]:
+        return openalex.search(
+            query, limit, scope=scope, from_year=from_year, to_year=to_year,
+            title_must_include=title_must_include, api_key=_api_key(),
+        )
+
+    def from_crossref() -> list[dict[str, Any]]:
+        # 제목 검색은 찾는 낱말 자체가 제목 조건이 된다.
+        title_query = query if scope == "title" else title_must_include
+        bibliographic = "" if scope == "title" else query
+        found = crossref.search(
+            bibliographic or query, limit, title_query=title_query,
+            from_year=from_year, to_year=to_year,
+        )
+        return [_crossref_summary(f) for f in found]
+
+    base = {
+        "query": query,
+        "from_year": from_year,
+        "to_year": to_year,
+        "title_must_include": title_must_include,
+    }
+
+    if source == SOURCE_CROSSREF:
+        papers = from_crossref()
+        return {**base, "source_used": SOURCE_CROSSREF, "count": len(papers), "papers": papers}
+
+    if source == SOURCE_OPENALEX:
+        papers = from_openalex()
+        return {**base, "source_used": SOURCE_OPENALEX, "count": len(papers), "papers": papers}
+
+    try:
+        papers = from_openalex()
+        return {**base, "source_used": SOURCE_OPENALEX, "count": len(papers), "papers": papers}
+    except openalex.OpenAlexError as error:
+        papers = from_crossref()
+        return {
+            **base,
+            "source_used": SOURCE_CROSSREF,
+            "count": len(papers),
+            "papers": papers,
+            "note": "OpenAlex가 실패해 Crossref로 찾았습니다: %s "
+                    "Crossref에는 fwci 같은 분야 보정 지표가 없습니다." % error,
+        }
+
 
 @server.tool(structured_output=True)
 def search_papers_by_title(
@@ -87,26 +195,25 @@ def search_papers_by_title(
     limit: int = DEFAULT_RESULT_LIMIT,
     from_year: int | None = None,
     to_year: int | None = None,
+    source: str = "auto",
 ) -> dict[str, Any]:
-    """논문 제목으로 OpenAlex를 검색한다. 찾는 논문 이름을 알 때 쓴다.
+    """논문 제목으로 검색한다. 찾는 논문 이름을 알 때 쓴다.
 
     Args:
         title: 논문 제목 또는 제목에 들어갈 낱말.
         limit: 받을 논문 수. 기본 5, 최대 10.
         from_year: 이 해부터. 최근 5년을 보려면 올해에서 4를 뺀 값을 넣는다.
         to_year: 이 해까지. 생략하면 제한하지 않는다.
+        source: openalex, crossref, auto 중 하나. 기본 auto는 OpenAlex를
+            먼저 쓰고 실패하면 Crossref로 넘어간다.
     """
     if not title.strip():
         return {"query": title, "error": "검색할 논문명을 입력해 주세요.", "papers": []}
 
-    def run() -> dict[str, Any]:
-        papers = openalex.search(
-            title.strip(), _clamp_limit(limit), scope="title",
-            from_year=from_year, to_year=to_year, api_key=_api_key(),
-        )
-        return {"query": title, "count": len(papers), "papers": papers}
-
-    return _guard(run)
+    return _guard(lambda: _search(
+        title.strip(), _clamp_limit(limit), scope="title",
+        from_year=from_year, to_year=to_year, title_must_include=None, source=source,
+    ))
 
 
 @server.tool(structured_output=True)
@@ -115,47 +222,60 @@ def search_papers_by_topic(
     limit: int = DEFAULT_RESULT_LIMIT,
     from_year: int | None = None,
     to_year: int | None = None,
+    title_must_include: str | None = None,
+    source: str = "auto",
 ) -> dict[str, Any]:
-    """연구 주제나 질문으로 OpenAlex를 검색한다. 제목과 초록과 본문까지 훑는다.
+    """연구 주제나 질문으로 검색한다. 제목뿐 아니라 초록과 본문까지 훑는다.
 
-    연구 질문에서 출발할 때 이 Tool을 쓴다. 제목만 맞춰보는 검색으로는
-    핵심 논문을 놓치기 쉽다. 결과는 인용수가 많은 순서로 온다.
+    연구 질문에서 출발할 때 이 Tool을 쓴다. 결과는 인용수가 많은 순서로 온다.
+
+    주제가 둘 이상 겹치는 질문이면 title_must_include를 함께 쓴다. 예를 들어
+    "로봇 주행을 위한 시맨틱 분할"을 찾을 때 query에 robot navigation을,
+    title_must_include에 semantic segmentation을 넣으면 제목에 분할이 들어간
+    로봇 논문만 남는다. 이것 없이 낱말을 모두 query에 넣으면 의료 영상 분할처럼
+    낱말만 겹치는 다른 분야가 상위에 잔뜩 섞인다.
 
     Args:
-        query: 찾고 싶은 주제. 예: semantic segmentation robot navigation.
+        query: 찾고 싶은 주제. 예: robot navigation.
         limit: 받을 논문 수. 기본 5, 최대 10.
         from_year: 이 해부터. 최근 5년을 보려면 올해에서 4를 뺀 값을 넣는다.
         to_year: 이 해까지. 생략하면 제한하지 않는다.
+        title_must_include: 제목에 반드시 들어가야 할 낱말.
+        source: openalex, crossref, auto 중 하나. 기본 auto는 OpenAlex를
+            먼저 쓰고 실패하면 Crossref로 넘어간다.
     """
     if not query.strip():
         return {"query": query, "error": "검색할 주제를 입력해 주세요.", "papers": []}
 
-    def run() -> dict[str, Any]:
-        papers = openalex.search(
-            query.strip(), _clamp_limit(limit), scope="topic",
-            from_year=from_year, to_year=to_year, api_key=_api_key(),
-        )
-        return {
-            "query": query,
-            "from_year": from_year,
-            "to_year": to_year,
-            "count": len(papers),
-            "papers": papers,
-        }
+    return _guard(lambda: _search(
+        query.strip(), _clamp_limit(limit), scope="topic",
+        from_year=from_year, to_year=to_year,
+        title_must_include=title_must_include, source=source,
+    ))
 
-    return _guard(run)
+
+def _fetch_abstract(paper_ref: str) -> dict[str, Any]:
+    """식별자를 보고 초록을 받아올 곳을 고른다.
+
+    W로 시작하면 OpenAlex에서 받는다. DOI면 Semantic Scholar에서 받는다.
+    Crossref도 DOI로 논문을 주지만 초록은 대개 비어 있어서, 출판사가 초록을
+    넣지 않은 논문도 Semantic Scholar에는 있는 경우가 많다.
+    """
+    if openalex._looks_like_doi(paper_ref):
+        return semantic_scholar.fetch_abstract(paper_ref)
+    return openalex.fetch_abstract(paper_ref, api_key=_api_key())
 
 
 @server.tool(structured_output=True)
-def get_paper_abstract(openalex_id: str) -> dict[str, Any]:
+def get_paper_abstract(paper_ref: str) -> dict[str, Any]:
     """논문 하나의 초록을 받아온다. 요약이나 기여를 쓰기 전 재료로 쓴다.
 
     초록이 없는 논문도 있다. 그럴 때 abstract는 null이다.
 
     Args:
-        openalex_id: W로 시작하는 OpenAlex 논문 id.
+        paper_ref: OpenAlex의 W-id 또는 DOI.
     """
-    return _guard(lambda: openalex.fetch_abstract(openalex_id, api_key=_api_key()))
+    return _guard(lambda: _fetch_abstract(paper_ref))
 
 
 # ---------------------------------------------------------------- 비교 계산
@@ -169,7 +289,8 @@ def compare_papers(openalex_ids: list[str]) -> dict[str, Any]:
     보정한 인용 지수이고, preprint에는 값이 없어 null로 온다.
 
     Args:
-        openalex_ids: 비교할 논문 id 목록. 25개까지.
+        openalex_ids: 비교할 논문 식별자 목록. OpenAlex의 W-id나 DOI를 섞어 넣어도
+            된다. 25개까지.
     """
     if len(openalex_ids) > MAX_COMPARE_IDS:
         return {
@@ -180,13 +301,17 @@ def compare_papers(openalex_ids: list[str]) -> dict[str, Any]:
         return {"error": "비교할 논문 id를 넣어 주세요.", "rows": [], "not_found": []}
 
     def run() -> dict[str, Any]:
-        works, missing = openalex.fetch_many(openalex_ids, api_key=_api_key())
-        rows = []
-        for work in works:
-            fields = openalex.to_paper_fields(work)
+        rows, missing = [], []
+        for paper_ref in openalex_ids:
+            try:
+                fields = _fetch_fields(paper_ref)
+            except (openalex.PaperNotFound, crossref.CrossrefError):
+                missing.append(paper_ref)
+                continue
             rows.append(
                 {
-                    "openalex_id": fields["openalex_id"],
+                    "source": fields["source"],
+                    "paper_ref": fields["external_id"],
                     "title": fields["title"],
                     "publication_year": fields["publication_year"],
                     "type": fields["type"],
@@ -266,7 +391,7 @@ def refresh_paper(paper_id: int) -> dict[str, Any]:
 
     def run() -> dict[str, Any]:
         paper = db.get_paper(paper_id)
-        _store_paper(paper["openalex_id"])
+        _store_paper(paper["external_id"])
         return db.get_paper(paper_id)
 
     return _guard(run)
@@ -282,20 +407,20 @@ def refresh_all_papers() -> dict[str, Any]:
     """
 
     def run() -> dict[str, Any]:
-        openalex_ids = db.all_openalex_ids()
+        refs = db.all_paper_refs()
         updated = 0
-        for openalex_id in openalex_ids:
+        for _paper_id, _source, external_id in refs:
             try:
-                _store_paper(openalex_id)
+                _store_paper(external_id)
                 updated += 1
-            except openalex.OpenAlexError as error:
+            except (openalex.OpenAlexError, crossref.CrossrefError) as error:
                 return {
-                    "total": len(openalex_ids),
+                    "total": len(refs),
                     "updated": updated,
-                    "stopped_at": openalex_id,
+                    "stopped_at": external_id,
                     "error": str(error),
                 }
-        return {"total": len(openalex_ids), "updated": updated}
+        return {"total": len(refs), "updated": updated}
 
     return _guard(run)
 
@@ -388,8 +513,8 @@ async def summarize_paper(paper_id: int, context: Context) -> dict[str, Any]:
     abstract = paper.get("abstract")
     if not abstract:
         try:
-            fetched = openalex.fetch_abstract(paper["openalex_id"], api_key=_api_key())
-        except openalex.OpenAlexError as error:
+            fetched = _fetch_abstract(paper["external_id"])
+        except (openalex.OpenAlexError, semantic_scholar.SemanticScholarError) as error:
             return {"error": str(error)}
         abstract = fetched.get("abstract")
         db.set_abstract(paper_id, abstract)
