@@ -79,14 +79,16 @@
 - **FR12** 논문 사이의 비교 서술을 보존한다. 비교는 리포트와 독립된 개체로 남아 여러
   리포트를 쓸 때 다시 불러 쓸 수 있다. 리포트와 외래키로 묶지는 않는다. 묶으면
   삭제 규칙이 한 겹 더 늘어나고, 지금 필요한 것은 재사용뿐이다.
+- **FR13** 검색은 발행 연도로 범위를 좁힐 수 있다. "최근 5년" 같은 요청을 연도
+  제한 없이 처리하면 오래된 논문이 인용수 상위를 차지해 최근 동향을 놓친다.
 - **FR10** 리포트를 사람이 바로 볼 수 있는 파일로 내보낸다. md와 html을 지원한다.
   html은 외부 리소스를 참조하지 않는 자체 완결 파일이어야 한다. 인터넷 없이 열리고,
   Host가 그 파일을 읽어 렌더링하거나 Artifact로 발행할 수 있어야 하기 때문이다.
 
 ## Tool contracts
 
-Tool은 모두 24개다. 검색 2개, 초록 1개, 비교 계산 1개, 논문 보존 8개, 비교 보존 5개,
-리포트 보존 7개.
+Tool은 모두 25개다. 검색 2개, 초록 1개, 비교 계산 1개, 논문 보존 8개, 비교 보존 5개,
+리포트 보존 7개, 내보내기 1개.
 
 > Tool이 24개까지 늘었다. 요구사항을 다 담으면 이 규모가 되지만, 한 번에 다 만들 필요는
 > 없다. 구현은 `SQLite 계층 → 논문 보존 → 리포트 보존 → 비교 계산 → 주제 검색 →
@@ -97,12 +99,16 @@ Tool은 모두 24개다. 검색 2개, 초록 1개, 비교 계산 1개, 논문 �
 
 | Tool | 입력 | 반환 |
 |---|---|---|
-| `search_papers_by_title` | `title: str`, `limit: int = 5` (최대 10) | `{query, count, papers[]}` |
-| `search_papers_by_topic` | `query: str`, `limit: int = 5` (최대 10) | `{query, count, papers[]}` |
+| `search_papers_by_title` | `title`, `limit = 5` (최대 10), `from_year = None`, `to_year = None` | `{query, count, papers[]}` |
+| `search_papers_by_topic` | `query`, `limit = 5` (최대 10), `from_year = None`, `to_year = None` | `{query, from_year, to_year, count, papers[]}` |
 
 `search_papers_by_title`은 `filter=title.search:`(제목만), `search_papers_by_topic`은
-`search=`(제목+초록+본문)를 쓴다. 현재 `_search_openalex(title, limit)`는 제목 전용이므로
-검색 방식을 인자로 받는 공용 함수로 조정하고 응답 요약 코드는 한 곳에서 공유한다.
+`search=`(제목+초록+본문)를 쓴다. 두 Tool은 검색 방식을 인자로 받는 한 함수를 공유하고
+결과는 `sort=cited_by_count:desc`로 받는다.
+
+`from_year`와 `to_year`는 `filter=publication_year:시작-끝`으로 나간다. 앞 연도가 뒤
+연도보다 크면 결과가 0건으로 와서 그 주제에 논문이 없는 것처럼 보이므로, 검색하지
+않고 잘못된 범위라고 알린다.
 
 `papers[]` 항목: `openalex_id`, `title`, `publication_year`, `authors[]`, `doi`,
 `landing_page_url`
@@ -379,7 +385,7 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
 
 ## Completion criteria
 
-1. MCP Host에서 Tool 17개가 모두 목록에 보이고 호출된다.
+1. MCP Host에서 Tool 25개가 모두 목록에 보이고 호출된다.
 2. 서버 description이 검색·비교·보존을 모두 설명한다.
 3. 연구 질문 하나로 주제 검색 → 비교 → 리포트 저장까지 한 대화에서 완주된다.
 4. 서버를 종료하고 다시 켠 뒤 `list_reports`가 이전 리포트를 반환한다.
