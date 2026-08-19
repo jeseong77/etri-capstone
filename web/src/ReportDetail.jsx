@@ -1,7 +1,19 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkCjkFriendly from "remark-cjk-friendly";
 
 import { fetchReport } from "./api.js";
+
+// 표는 화면보다 넓어질 수 있으므로 표만 따로 가로 스크롤시킨다.
+const markdownComponents = {
+  table: ({ node, ...props }) => (
+    <div className="table-scroll">
+      <table {...props} />
+    </div>
+  ),
+};
 
 export default function ReportDetail() {
   const { reportId } = useParams();
@@ -55,7 +67,14 @@ export default function ReportDetail() {
 
       <section className="block">
         <h3>본문</h3>
-        <pre className="content">{report.content}</pre>
+        <div className="content markdown">
+          <Markdown
+            remarkPlugins={[remarkGfm, remarkCjkFriendly]}
+            components={markdownComponents}
+          >
+            {report.content}
+          </Markdown>
+        </div>
       </section>
 
       <section className="block">
