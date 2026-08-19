@@ -75,6 +75,25 @@ Windows PowerShell:
 
 MCP Host는 위 명령으로 Server를 실행하고 표준 입력과 표준 출력을 통해 통신한다.
 
+## MCP Host 등록
+
+저장소 루트의 `.mcp.json`에 Server가 등록되어 있다. Claude Code는 실행한 디렉터리를 기준으로 설정을 찾으므로 **저장소 루트에서 세션을 열어야** 인식된다.
+
+```bash
+cd etri-capstone
+claude
+```
+
+처음 실행하면 `.mcp.json`의 Server를 신뢰할지 묻는다. 저장소에서 온 설정을 임의로 실행하지 않기 위한 확인 절차이며, 승인하면 이후 세션에서는 묻지 않는다.
+
+등록 상태는 다음 명령으로 확인한다.
+
+```bash
+claude mcp list
+```
+
+`.mcp.json`은 `.venv/bin/python`을 상대 경로로 참조한다. 위의 준비 절차대로 가상환경을 만들었다면 추가 설정 없이 동작한다. API 키는 `.env`에서 읽으므로 `.mcp.json`에 넣지 않는다.
+
 ## 제공 Tool
 
 ### 논문 검색
