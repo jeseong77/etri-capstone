@@ -16,7 +16,7 @@
 ## Non-goals
 
 - 리포트 문장 자동 생성. 서버는 LLM API를 호출하지 않는다.
-- 리포트 수정(update). 요구사항은 저장·목록·불러오기·삭제만 명시한다.
+- 리포트 이력 보존. 수정하면 이전 내용은 남지 않고 덮어쓴다.
 - 논문 전문(PDF, full text) 확보.
 - OpenAlex 외 데이터 소스.
 - 사용자 인증, 다중 사용자, 웹 UI.
@@ -34,6 +34,9 @@
 5. `save_report`로 리포트를 저장한다. 참고 논문은 함께 보존된다.
 6. 이후 `list_reports` / `get_report` / `delete_report`,
    `list_papers` / `get_paper` / `delete_paper`로 재활용한다.
+7. 시간이 지나 새 논문이 나오거나 인용수가 변하면 `add_report_papers`로 논문을 더하고,
+   `update_report`로 본문을 고치고, `refresh_paper` / `refresh_all_papers`로 저장된
+   지표를 다시 받아온다.
 
 ## Functional requirements
 
@@ -48,10 +51,14 @@
   `openalex-paper-search` / "논문명을 검색해 OpenAlex의 논문 정보를 반환합니다."는
   제목 검색만 설명하므로 검색·비교·보존을 포괄하도록 갱신한다. LLM이 서버를 식별하는
   첫 정보이기 때문이다.
+- **FR8** 저장된 리포트는 나중에 본문과 제목을 고칠 수 있고, 참고 논문을 더하거나
+  뺄 수 있다. 새 논문이 계속 나오므로 리포트는 한 번 쓰고 끝나는 것이 아니다.
+- **FR9** 저장된 논문 지표는 다시 받아올 수 있다. `cited_by_count`와 `fwci`는 시간이
+  지나면 값이 변한다.
 
 ## Tool contracts
 
-Tool은 모두 11개다. 검색 2개, 비교 1개, 논문 보존 4개, 리포트 보존 4개.
+Tool은 모두 16개다. 검색 2개, 비교 1개, 논문 보존 6개, 리포트 보존 7개.
 
 ### 검색
 
@@ -91,6 +98,8 @@ Tool은 모두 11개다. 검색 2개, 비교 1개, 논문 보존 4개, 리포트
 | `list_papers` | 없음 | 저장된 논문 목록. `paper_id`, 제목, 연도, 인용수, 연결된 리포트 수 |
 | `get_paper` | `paper_id: int` | 저장된 전체 필드 + 이 논문을 참조하는 리포트 목록 |
 | `delete_paper` | `paper_id: int` | 연결된 리포트가 없을 때만 삭제 |
+| `refresh_paper` | `paper_id: int` | OpenAlex를 다시 조회해 지표와 `fetched_at`을 갱신 |
+| `refresh_all_papers` | 없음 | 저장된 논문 전체를 갱신. 100건씩 나눠 batch 조회 |
 
 ### 리포트 보존
 
@@ -100,6 +109,9 @@ Tool은 모두 11개다. 검색 2개, 비교 1개, 논문 보존 4개, 리포트
 | `list_reports` | 없음 | `report_id`, 제목, 생성 시각, 참고 논문 수 |
 | `get_report` | `report_id: int` | 본문 + 참고 논문 전체 목록 |
 | `delete_report` | `report_id: int` | 리포트와 연결만 삭제. 논문은 남는다 |
+| `update_report` | `report_id: int`, `title: str = None`, `body_markdown: str = None` | 넘긴 필드만 변경하고 `updated_at`을 갱신 |
+| `add_report_papers` | `report_id: int`, `openalex_ids: list[str]` | 논문을 저장 또는 갱신하고 리포트에 연결. 이미 연결된 id는 건너뜀 |
+| `remove_report_papers` | `report_id: int`, `paper_ids: list[int]` | 연결만 끊는다. 논문 자체는 남는다. 마지막 1건은 뺄 수 없다 |
 
 `save_report`는 `paper_id`가 아니라 `openalex_ids`를 받아 미저장 논문을 자동 저장한다.
 LLM이 `save_paper`를 먼저 부르지 않아도 흐름이 끊기지 않게 하려는 선택이다.
@@ -128,7 +140,8 @@ LLM이 `save_paper`를 먼저 부르지 않아도 흐름이 끊기지 않게 하
       id            INTEGER PRIMARY KEY,
       title         TEXT NOT NULL,
       body_markdown TEXT NOT NULL,
-      created_at    TEXT NOT NULL
+      created_at    TEXT NOT NULL,
+      updated_at    TEXT
     )
 
     report_papers (
@@ -142,6 +155,13 @@ LLM이 `save_paper`를 먼저 부르지 않아도 흐름이 끊기지 않게 하
 - `PRAGMA foreign_keys = ON`을 연결마다 켠다. SQLite 기본값은 꺼져 있다.
 - DB 파일 경로는 `OPENALEX_DB_PATH`로 덮어쓸 수 있고 기본값은 저장소 루트의
   `research.db`다. `.gitignore`가 이미 `*.db`를 제외한다.
+- `updated_at`은 저장 시점에는 비어 있고 `update_report`로 고칠 때 채운다. 리포트를
+  마지막으로 손본 시점을 알아야 갱신 여부를 판단할 수 있다.
+- `refresh_paper`는 `papers` 행을 덮어쓰고 `fetched_at`을 새로 쓴다. 이전 수치는
+  남기지 않는다.
+- OpenAlex `openalex_id` OR 필터는 값 100개까지 받는다. 실측에서 100개는 200,
+  150개는 400과 함께 "Decrease values to 100 or below" 안내가 왔다. 따라서
+  `refresh_all_papers`는 100건씩 나눠 호출한다.
 - 스키마는 서버 시작 시 `CREATE TABLE IF NOT EXISTS`로 만든다.
 
 ## Error behavior
@@ -159,11 +179,15 @@ LLM이 `save_paper`를 먼저 부르지 않아도 흐름이 끊기지 않게 하
 | `save_report`에 논문 0건 | 거부하고 이유 반환 |
 | 연결된 리포트가 있는 논문 삭제 | 거부하고 참조 중인 리포트 목록 반환 |
 | 없는 `paper_id` / `report_id` | 찾을 수 없음 안내 |
+| `update_report`에 `title`과 `body_markdown` 둘 다 생략 | 변경할 내용이 없다고 안내 |
+| `remove_report_papers`로 마지막 논문 제거 시도 | 거부. FR5의 최소 1건 규칙을 지킨다 |
+| `add_report_papers`에 이미 연결된 id | 오류가 아니라 건너뛰고, 실제 추가된 건수를 반환 |
+| `compare_papers`에 id 100개 초과 | 거부하고 100개 이하로 나눠 달라고 안내 |
 | 네트워크 장애 | 연결 실패 안내 (구현됨) |
 
 ## Completion criteria
 
-1. MCP Host에서 Tool 11개가 모두 목록에 보이고 호출된다.
+1. MCP Host에서 Tool 16개가 모두 목록에 보이고 호출된다.
 2. 서버 description이 검색·비교·보존을 모두 설명한다.
 3. 연구 질문 하나로 주제 검색 → 비교 → 리포트 저장까지 한 대화에서 완주된다.
 4. 서버를 종료하고 다시 켠 뒤 `list_reports`가 이전 리포트를 반환한다.
@@ -172,6 +196,12 @@ LLM이 `save_paper`를 먼저 부르지 않아도 흐름이 끊기지 않게 하
 7. 연결된 리포트가 있는 논문에 `delete_paper`를 호출하면 거부되고 참조 리포트를 알려준다.
 8. 없는 `openalex_id`로 `save_paper`를 호출하면 크래시 없이 안내 메시지가 나온다.
 9. preprint를 `compare_papers`에 넣으면 `fwci`가 `null`로 반환되고 표가 정상 출력된다.
+10. `update_report`로 본문을 고친 뒤 `get_report`가 고친 본문과 채워진 `updated_at`을
+    반환한다.
+11. `add_report_papers`로 논문을 더한 뒤 `get_report`의 참고 논문 수가 늘어난다.
+12. 참고 논문이 1건인 리포트에 `remove_report_papers`를 호출하면 거부된다.
+13. `refresh_paper` 호출 뒤 `get_paper`의 `fetched_at`이 이전보다 나중 시각이다.
+14. 논문을 100건 넘게 저장한 상태에서 `refresh_all_papers`가 400 없이 완주한다.
 
 ## Constraints
 
@@ -204,9 +234,17 @@ LLM이 `save_paper`를 먼저 부르지 않아도 흐름이 끊기지 않게 하
 3. **제목 데이터 오염** — 일부 제목에 리터럴 `\n`이 들어 있다. 리포트에 인용할 때
    눈에 띈다.
 4. **수치 변동** — `cited_by_count`와 `fwci`는 계속 변한다. `fetched_at`으로 시점을
-   남기지만 오래된 리포트의 수치는 현재와 다르다.
+   남기고 `refresh_paper` / `refresh_all_papers`로 다시 받아올 수 있다. 다만 갱신은
+   호출해야 일어나므로, 아무도 부르지 않으면 저장된 값은 계속 과거 시점이다.
 5. **`fwci` 결측** — preprint는 `fwci`가 없다. 표본 15건 중 3건이었다. 인용수만으로
    비교하면 오래된 논문이 유리해지는 편향도 남는다.
-6. **`limit` 상한이 스키마에 없다** — `MAX_RESULT_LIMIT = 10`은 docstring 문장에만
+6. **본문 수치와 DB 수치가 어긋난다** — `refresh_paper`는 `papers` 테이블만 갱신한다.
+   리포트 본문은 LLM이 쓴 Markdown 문장이므로 "인용 226,875회"라고 적힌 부분은
+   자동으로 바뀌지 않는다. 갱신 후 본문을 맞추려면 LLM이 `update_report`로 다시
+   써야 한다. 서버는 이 불일치를 감지하지 않는다.
+7. **갱신 이력이 없다** — 이전 수치를 남기지 않기로 했으므로 인용수 추이를 볼 수 없고,
+   리포트에 적힌 과거 수치의 근거를 사후에 재구성할 수 없다. `fetched_at`으로 시점만
+   알 수 있다.
+8. **`limit` 상한이 스키마에 없다** — `MAX_RESULT_LIMIT = 10`은 docstring 문장에만
    있고 JSON 스키마에는 없다. LLM이 `limit=50`을 보내도 코드가 10으로 줄이므로
    동작은 안전하지만, LLM은 상한을 모른 채 호출한다.
