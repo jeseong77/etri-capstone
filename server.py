@@ -36,7 +36,11 @@ def _author_names(authorships: list[dict[str, Any]]) -> list[str]:
     return names
 
 
-def _search_openalex(title: str, limit: int) -> dict[str, Any]:
+def _search_openalex(
+    title: str,
+    limit: int,
+    from_year: int | None,
+) -> dict[str, Any]:
     params = {
         "search": title,
         "per_page": limit,
@@ -45,6 +49,9 @@ def _search_openalex(title: str, limit: int) -> dict[str, Any]:
             "cited_by_count"
         ),
     }
+
+    if from_year:
+        params["filter"] = f"from_publication_date:{from_year}-01-01"
     api_key = os.getenv("OPENALEX_API_KEY")
     if api_key:
         params["api_key"] = api_key
@@ -108,6 +115,7 @@ def _search_openalex(title: str, limit: int) -> dict[str, Any]:
 def search_papers_by_title(
     title: str,
     limit: int = DEFAULT_RESULT_LIMIT,
+    from_year: int | None = None,
 ) -> dict[str, Any]:
     """논문명을 검색어로 사용해 OpenAlex에서 관련 논문을 찾는다.
 
@@ -117,6 +125,9 @@ def search_papers_by_title(
     Args:
         title: 찾고 싶은 논문의 이름 또는 제목에 포함된 검색어.
         limit: 반환할 논문 수. 기본값은 5이며 최대 10이다.
+        from_year: 지정하면 해당 연도 1월 1일 이후에 발행된 논문만 반환한다.
+            최신 연구를 찾을 때 사용한다. 예를 들어 2024를 넘기면 2024년
+            이후 논문만 검색된다.
     """
 
     normalized_title = title.strip()
@@ -128,7 +139,7 @@ def search_papers_by_title(
         }
 
     safe_limit = max(1, min(limit, MAX_RESULT_LIMIT))
-    return _search_openalex(normalized_title, safe_limit)
+    return _search_openalex(normalized_title, safe_limit, from_year)
 
 
 @server.tool(structured_output=True)

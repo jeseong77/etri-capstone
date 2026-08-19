@@ -15,7 +15,7 @@ LLM이 OpenAlex 검색 결과를 근거로 작성한 리포트를, 참고 논문
 - 논문을 리포트와 독립적으로 관리하는 서재 기능
 - 리포트 버전 관리, 사용자 구분, 인증
 - 서버가 리포트 본문을 생성하거나 템플릿으로 조립하는 기능
-- 기존 `search_papers_by_title`의 시그니처·반환 필드 변경
+- 기존 `search_papers_by_title`의 시그니처·반환 필드 변경 (이 명세 작성 시점 기준. 아래 "명세 이후 변경" 참고)
 
 ## User flow
 
@@ -140,6 +140,22 @@ CREATE INDEX IF NOT EXISTS idx_report_papers_report_id
 
 ## Open risks
 
-- **비교 근거의 빈약함**: 현재 `search_papers_by_title`은 `cited_by_count`를 반환하지 않아, README의 "연구 목적에 따른 데이터 비교"를 뒷받침할 정량 지표가 부족하다. 검색 Tool 확장은 이 명세의 범위 밖이며 별도 과제로 다뤄야 한다.
+- ~~**비교 근거의 빈약함**: `search_papers_by_title`이 `cited_by_count`를 반환하지 않아 정량 지표가 부족하다.~~ 해소됨. 아래 "명세 이후 변경" 참고.
 - **OpenAlex 데이터 품질**: 실호출에서 "Attention Is All You Need"의 `publication_year`가 2025로 반환되는 것을 확인했다(실제 2017년). 저장된 리포트의 출처 메타데이터가 사실과 다를 수 있다.
 - **저자 단위 조회 불가**: `authors`를 JSON 문자열로 저장하므로 "특정 저자가 인용된 리포트" 같은 질의는 불가능하다. 현재 요구사항에는 없다.
+
+## 명세 이후 변경
+
+이 명세를 구현한 뒤, 리포트 기능과 별개로 검색 Tool을 확장했다. 위 Non-goals의 "검색 Tool 변경 금지"는 명세 작성 시점의 판단이며 아래 항목으로 대체된다.
+
+### `search_papers_by_title` 확장
+
+- **`cited_by_count` 반환** — OpenAlex `select`에 필드를 추가해 논문별 인용 수를 함께 돌려준다. 위 Open risks의 "비교 근거의 빈약함"을 해소한다.
+- **`from_year` 파라미터** — 지정하면 해당 연도 1월 1일 이후 논문만 반환한다. "최신 논문을 찾아 달라"는 요청이 관련도순 정렬 때문에 2005·2010년 논문을 돌려주던 문제를 해결한다.
+
+정렬 파라미터(`sort`)도 함께 시도했으나 **제거했다.** OpenAlex는 `sort`를 지정하면 관련도 랭킹을 완전히 대체하기 때문에, `search`와 함께 쓰면 검색어와 무관한 논문이 반환된다. 실제로 "long horizon task planning" 검색에서 `sort=newest`는 5건 모두 무관한 논문(조직 혁신, 물 재이용, 교육 관리)을, `sort=most_cited`는 SciPy와 천문 관측 논문을 반환했다. 같은 조건에서 `from_year`만 쓰면 5건 모두 관련 논문이었다. 최신성은 정렬이 아니라 필터로 다루어야 한다.
+
+### 실행 환경
+
+- **`OPENALEX_API_KEY` 필요** — OpenAlex가 일일 사용량 예산제로 전환해, 키 없는 익명 요청은 예산 소진 시 HTTP 429로 차단된다. README의 "API 키 없이도 기본 검색 가능"은 더 이상 정확하지 않다. 키는 환경변수로만 전달하며 저장소에 포함하지 않는다.
+- **`OPENALEX_MAILTO`** — 설정하면 요청에 연락처가 포함되어 polite pool로 처리된다. 선택 사항이다.
