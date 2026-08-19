@@ -14,7 +14,7 @@ from mcp.server import MCPServer
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
 DEFAULT_RESULT_LIMIT = 5
 MAX_RESULT_LIMIT = 10
-# OpenAlex가 "너무 바쁘다"고 하면 1초, 3초, 6초를 쉬고 다시 물어본다.
+# 429 응답을 받으면 1초, 3초, 6초를 기다린 뒤 다시 요청한다.
 RETRY_DELAYS_SECONDS = (1, 3, 6)
 
 server = MCPServer(
@@ -35,10 +35,10 @@ def _author_names(authorships: list[dict[str, Any]]) -> list[str]:
 
 
 def _fetch_works(url: str) -> dict[str, Any]:
-    """OpenAlex에 물어보고 받은 답을 돌려준다.
+    """OpenAlex에 요청을 보내고 응답 JSON을 반환한다.
 
-    OpenAlex는 가끔 손님이 많아서 "지금은 안 된다"(429)고 한다.
-    이때는 잠깐 기다렸다가 다시 물어보면 대개 답을 준다.
+    OpenAlex는 익명 요청이 몰리면 429(요청 과다)를 반환한다.
+    일시적인 제한이므로 잠시 기다린 뒤 다시 요청하면 대개 성공한다.
     """
 
     request = Request(url, headers={"User-Agent": "etri-capstone/1.0"})
@@ -55,12 +55,12 @@ def _fetch_works(url: str) -> dict[str, Any]:
 
 
 def _search_openalex(title: str, limit: int) -> dict[str, Any]:
-    # 쉼표는 OpenAlex에서 조건을 나누는 기호라, 제목에 그대로 넣으면 오류가 난다.
-    # 그래서 쉼표는 빈칸으로 바꿔서 보낸다.
+    # filter 문법에서 쉼표는 조건 구분자다. 제목에 쉼표가 있으면 400 오류가 나므로
+    # 빈칸으로 바꿔서 보낸다.
     title_for_filter = title.replace(",", " ")
 
     params = {
-        # 제목만 찾도록 지정한다. 제목 대신 본문까지 뒤지는 검색보다 실패가 적다.
+        # 제목 필드만 검색한다. 본문까지 검색하는 search= 보다 429가 덜 발생한다.
         "filter": f"title.search:{title_for_filter}",
         "per_page": limit,
         "select": (
