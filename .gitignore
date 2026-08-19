@@ -9,3 +9,4 @@ __pycache__/
 !.claude/
 !.claude/**
 exports/
+web/vendor/

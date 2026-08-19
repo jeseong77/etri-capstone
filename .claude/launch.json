@@ -1,0 +1,13 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "report-web",
+      "runtimeExecutable": "D:/work/etri-capstone/.venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "D:/work/etri-capstone/web_api.py"
+      ],
+      "port": 3000
+    }
+  ]
+}
