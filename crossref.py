@@ -182,6 +182,23 @@ def search(
     return [to_paper_fields(item) for item in message.get("items", [])]
 
 
+def search_by_title(title: str, rows: int = 5) -> list[dict[str, Any]]:
+    """제목으로만 찾는다. 같은 제목의 레코드가 여럿인지 볼 때 쓴다.
+
+    여기서는 정렬을 걸지 않는다. Crossref에서 인용수 정렬을 걸면 제목이
+    얼마나 맞는지를 무시하고 인용 많은 논문을 먼저 주기 때문이다. 실제로
+    "Attention Is All You Need"를 인용수 정렬로 찾으면 전혀 다른 논문인
+    YOLO가 첫 줄에 온다. 종류도 제한하지 않는다. 찾으려는 것이 학술지
+    논문이 아니라 중복된 원고 레코드이기 때문이다.
+    """
+    message = _request({
+        "query.title": title,
+        "rows": rows,
+        "select": SELECT_FIELDS,
+    })
+    return [to_paper_fields(item) for item in message.get("items", [])]
+
+
 def fetch_one(doi: str) -> dict[str, Any]:
     """DOI 하나로 논문을 받아온다."""
     clean = doi.strip()

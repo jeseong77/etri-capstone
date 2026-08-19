@@ -22,6 +22,7 @@ from mcp_types import (
 )
 
 import crossref
+import crosscheck
 import db
 import openalex
 import report_render
@@ -369,7 +370,16 @@ def save_paper(openalex_id: str) -> dict[str, Any]:
     Args:
         openalex_id: W로 시작하는 OpenAlex 논문 id.
     """
-    return _guard(lambda: db.get_paper(_store_paper(openalex_id)))
+    def run() -> dict[str, Any]:
+        paper = db.get_paper(_store_paper(openalex_id))
+        # 저장한 값이 앞뒤가 맞는지 바로 살펴본다. 네트워크를 더 쓰지 않는
+        # 검사만 하므로 저장이 느려지지 않는다. 자세히 보려면 verify_paper 를 쓴다.
+        warnings = crosscheck.local_flags(paper)
+        if warnings:
+            paper["warnings"] = warnings
+        return paper
+
+    return _guard(run)
 
 
 @server.tool(structured_output=True)
@@ -467,6 +477,53 @@ def annotate_paper(paper_id: int, main_topic: str, contribution: str) -> dict[st
     return _guard(
         lambda: db.annotate_paper(paper_id, main_topic.strip(), contribution.strip())
     )
+
+
+# ---------------------------------------------------------------- 교차 확인
+
+@server.tool(structured_output=True)
+def verify_paper(paper_id: int) -> dict[str, Any]:
+    """저장된 논문 정보가 믿을 만한지 다른 출처에 물어 확인한다.
+
+    논문 정보를 주는 곳들도 틀린다. 같은 논문이 여러 레코드로 쪼개지거나 한
+    레코드에 다른 논문의 인용수가 붙기도 한다. 이 Tool은 저장된 값이 앞뒤가
+    맞는지 보고, 같은 DOI를 Crossref에도 물어 답을 나란히 놓고, 제목이 같은
+    레코드가 여럿인지 살펴본다.
+
+    값을 고치지는 않는다. 무엇이 맞는지는 사람이 정해야 한다.
+    리포트에 숫자를 쓰기 전에 이 Tool로 한 번 확인하는 것이 좋다.
+
+    Args:
+        paper_id: 확인할 논문 번호.
+    """
+    return _guard(lambda: crosscheck.verify(db.get_paper(paper_id)))
+
+
+@server.tool(structured_output=True)
+def verify_report(report_id: int) -> dict[str, Any]:
+    """리포트가 근거로 삼은 논문 전체를 한 번에 확인한다.
+
+    의심스러운 논문만 골라 돌려준다. 리포트를 내보내기 전에 부르면 틀린
+    숫자를 근거로 쓴 곳이 있는지 알 수 있다.
+
+    Args:
+        report_id: 확인할 리포트 번호.
+    """
+
+    def run() -> dict[str, Any]:
+        report = db.get_report(report_id)
+        checked = [crosscheck.verify(paper) for paper in report["papers"]]
+        suspect = [item for item in checked if not item["trustworthy"]]
+        return {
+            "report_id": report_id,
+            "title": report["title"],
+            "checked": len(checked),
+            "suspect_count": len(suspect),
+            "all_trustworthy": not suspect,
+            "suspect": suspect,
+        }
+
+    return _guard(run)
 
 
 # ---------------------------------------------------------------- 요약 (sampling)
