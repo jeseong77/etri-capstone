@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>저장된 리포트</title>
+    <style>
+      :root {
+        --page-bg: #f4f5f7;
+        --surface: #ffffff;
+        --text: #171a1f;
+        --muted: #61656d;
+        --border: #e4e6eb;
+        --accent: #2f5bd7;
+        --accent-soft: #eef2fd;
+        --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 16px rgba(16, 24, 40, 0.06);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--page-bg);
+        color: var(--text);
+        font-family: "Pretendard", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+        font-size: 16px;
+        line-height: 1.75;
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+      }
+
+      /* 상단 바 */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: rgba(244, 245, 247, 0.88);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .topbar-inner {
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 12px 20px;
+      }
+
+      .topbar-back {
+        flex: none;
+        padding: 6px 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--surface);
+        color: var(--accent);
+        font-size: 14px;
+        cursor: pointer;
+      }
+
+      .topbar-back:hover {
+        border-color: var(--accent);
+      }
+
+      .topbar-title {
+        overflow: hidden;
+        color: var(--muted);
+        font-size: 14px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* 페이지 골격 */
+      .page {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 36px 20px 96px;
+      }
+
+      .page-title {
+        margin: 0 0 6px;
+        font-size: 28px;
+        line-height: 1.4;
+        letter-spacing: -0.01em;
+      }
+
+      .page-meta {
+        margin: 0 0 28px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .section-label {
+        margin: 32px 0 12px;
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+      }
+
+      /* 리포트 목록 */
+      .report-card {
+        display: flex;
+        gap: 16px;
+        align-items: flex-start;
+        width: 100%;
+        margin-bottom: 12px;
+        padding: 20px 22px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+        box-shadow: var(--shadow);
+        text-align: left;
+        cursor: pointer;
+        transition: border-color 0.15s ease, transform 0.15s ease;
+      }
+
+      .report-card:hover {
+        border-color: var(--accent);
+        transform: translateY(-1px);
+      }
+
+      .report-index {
+        display: grid;
+        flex: none;
+        place-items: center;
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      .report-card-text {
+        min-width: 0;
+      }
+
+      .report-card-title {
+        display: block;
+        margin-bottom: 2px;
+        font-size: 18px;
+        font-weight: 600;
+        line-height: 1.5;
+      }
+
+      .report-card-meta {
+        display: block;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      /* 개요 카드 */
+      .overview-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 14px;
+      }
+
+      .card {
+        padding: 20px 22px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+        box-shadow: var(--shadow);
+      }
+
+      .overview-label {
+        display: inline-block;
+        margin-bottom: 10px;
+        padding: 3px 11px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .overview-text {
+        margin: 0;
+        font-size: 15px;
+      }
+
+      .overview-empty {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .link-button {
+        margin-top: 10px;
+        padding: 0;
+        border: none;
+        background: none;
+        color: var(--accent);
+        font-size: 13px;
+        cursor: pointer;
+      }
+
+      .link-button:hover {
+        text-decoration: underline;
+      }
+
+      .summary-card {
+        margin-top: 14px;
+      }
+
+      .digest {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .digest-item + .digest-item {
+        border-top: 1px dashed var(--border);
+      }
+
+      .digest-button {
+        display: block;
+        width: 100%;
+        padding: 11px 0;
+        border: none;
+        background: none;
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .digest-title {
+        font-size: 15px;
+        font-weight: 600;
+      }
+
+      .digest-button:hover .digest-title {
+        color: var(--accent);
+      }
+
+      .digest-text {
+        display: block;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      /* 본문 */
+      .doc-section {
+        margin-bottom: 14px;
+        padding: 24px 26px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+        box-shadow: var(--shadow);
+        overflow-x: auto;
+        scroll-margin-top: 84px;
+      }
+
+      .doc-section > h2 {
+        margin: 0 0 14px;
+        font-size: 19px;
+      }
+
+      .markdown > :last-child {
+        margin-bottom: 0;
+      }
+
+      .markdown p {
+        margin: 0 0 14px;
+      }
+
+      .markdown h3 {
+        margin: 20px 0 8px;
+        font-size: 16px;
+      }
+
+      .markdown ul,
+      .markdown ol {
+        margin: 0 0 14px;
+        padding-left: 22px;
+      }
+
+      .markdown li {
+        margin-bottom: 6px;
+      }
+
+      .markdown table {
+        width: 100%;
+        margin: 6px 0 16px;
+        border-collapse: collapse;
+        font-size: 14px;
+        line-height: 1.6;
+      }
+
+      .markdown th,
+      .markdown td {
+        padding: 9px 12px;
+        border: 1px solid var(--border);
+        text-align: left;
+        vertical-align: top;
+      }
+
+      .markdown th {
+        background: #f7f8fa;
+        font-weight: 600;
+      }
+
+      .markdown tbody tr:nth-child(even) {
+        background: #fbfcfd;
+      }
+
+      .markdown code {
+        padding: 2px 5px;
+        border-radius: 5px;
+        background: #f2f3f5;
+        font-size: 13.5px;
+      }
+
+      .markdown blockquote {
+        margin: 0 0 14px;
+        padding: 4px 16px;
+        border-left: 3px solid var(--accent-soft);
+        color: var(--muted);
+      }
+
+      .markdown hr {
+        margin: 18px 0;
+        border: none;
+        border-top: 1px solid var(--border);
+      }
+
+      .markdown a {
+        color: var(--accent);
+        word-break: break-all;
+      }
+
+      /* 참고 논문 */
+      .paper-list {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .paper-item {
+        margin-bottom: 10px;
+        padding: 16px 20px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--surface);
+      }
+
+      .paper-title {
+        font-size: 15px;
+        font-weight: 600;
+        line-height: 1.55;
+      }
+
+      .paper-meta {
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .paper-meta a {
+        color: var(--accent);
+      }
+
+      /* 상태 표시 */
+      .status {
+        padding: 28px;
+        border: 1px dashed var(--border);
+        border-radius: 14px;
+        color: var(--muted);
+        text-align: center;
+      }
+
+      .status-error {
+        border-color: #e0a3a3;
+        color: #b23b3b;
+      }
+
+      @media (max-width: 640px) {
+        .page {
+          padding: 24px 14px 72px;
+        }
+
+        .page-title {
+          font-size: 23px;
+        }
+
+        .doc-section {
+          padding: 20px 16px;
+        }
+
+        /* 좁은 화면에서 표가 찌그러지는 대신 섹션 안에서 가로로 스크롤되게 한다. */
+        .markdown table {
+          min-width: 480px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/marked@12/marked.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script type="text/babel" src="/app.jsx"></script>
+  </body>
+</html>
