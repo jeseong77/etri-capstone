@@ -311,6 +311,23 @@ def list_report_revisions(report_id: int) -> list[dict[str, Any]] | None:
         return [dict(row) for row in rows]
 
 
+def get_report_revision(report_id: int, version: int) -> dict[str, Any] | None:
+    """이력에 보관된 판 하나를 읽는다. 현재 판은 이력에 없으므로 여기서 찾을 수 없다."""
+
+    with closing(connect()) as connection:
+        row = connection.execute(
+            "SELECT report_id, version, title, content, papers, saved_at"
+            " FROM report_revisions WHERE report_id = ? AND version = ?",
+            (report_id, version),
+        ).fetchone()
+        if row is None:
+            return None
+
+        revision = dict(row)
+        revision["papers"] = json.loads(revision["papers"])
+        return revision
+
+
 def restore_report_revision(report_id: int, version: int) -> dict[str, Any] | None:
     """복원은 되감기가 아니라 새 개정이다. 현재 판을 보관하고 다음 버전으로 올린다."""
 

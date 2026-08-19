@@ -127,9 +127,12 @@ list_reports             목록 조회, 상태와 태그로 필터
 get_report               본문·참고문헌·태그까지 전부 불러오기
 update_report            부분 수정, 직전 판은 자동 보관
 delete_report            삭제, 참고문헌·태그·이력이 함께 사라짐
-list_report_revisions    개정 이력 조회
+list_report_revisions    개정 이력 목록 조회
+get_report_revision      특정 버전의 본문 확인
 restore_report_revision  이전 버전으로 되돌리기
 ```
+
+되돌리기 전에 `get_report_revision`으로 그 버전의 본문을 먼저 확인할 수 있다. 조회는 리포트를 바꾸지 않는다.
 
 제목·본문·참고문헌 중 하나라도 바뀌면 직전 판이 개정 이력에 보관되고 `version`이 1 오른다. 연구 질문·태그·상태만 바꾸면 `version`은 오르지 않는다. 되돌리기도 하나의 개정으로 기록되므로 되돌린 뒤 다시 앞으로 돌아갈 수 있다.
 

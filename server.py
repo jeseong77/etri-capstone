@@ -386,7 +386,9 @@ def delete_report(report_id: int) -> dict[str, Any]:
 
 @server.tool(structured_output=True)
 def list_report_revisions(report_id: int) -> dict[str, Any]:
-    """리포트의 개정 이력을 조회한다. 현재 판은 포함되지 않으며 본문도 반환하지 않는다.
+    """리포트의 개정 이력 목록을 조회한다. 현재 판은 포함되지 않으며 본문도 반환하지 않는다.
+
+    각 판의 본문은 get_report_revision으로 읽는다.
 
     Args:
         report_id: 이력을 볼 리포트의 식별자.
@@ -399,11 +401,33 @@ def list_report_revisions(report_id: int) -> dict[str, Any]:
 
 
 @server.tool(structured_output=True)
+def get_report_revision(report_id: int, version: int) -> dict[str, Any]:
+    """개정 이력에 보관된 특정 버전의 제목·본문·참고문헌을 읽는다.
+
+    조회만 하며 리포트를 바꾸지 않는다. 되돌리기 전에 그 버전의 내용을 먼저
+    확인할 때 쓴다. 현재 판은 이력이 아니므로 get_report로 조회한다.
+
+    Args:
+        report_id: 리포트의 식별자.
+        version: 읽을 버전 번호. list_report_revisions로 확인한다.
+    """
+
+    revision = db.get_report_revision(report_id, version)
+    if revision is None:
+        return _error(
+            f"{report_id}번 리포트의 {version}번 버전을 이력에서 찾을 수 없습니다."
+            " 현재 판은 get_report로 조회합니다."
+        )
+    return revision
+
+
+@server.tool(structured_output=True)
 def restore_report_revision(report_id: int, version: int) -> dict[str, Any]:
     """리포트를 이전 버전의 제목·본문·참고문헌으로 되돌린다.
 
     되감기가 아니라 새 개정이다. 되돌리기 직전 판도 이력에 보관되므로
     다시 앞으로 되돌릴 수 있다. 태그와 상태는 현재 값을 유지한다.
+    되돌릴 내용을 미리 보려면 get_report_revision을 먼저 호출한다.
 
     Args:
         report_id: 되돌릴 리포트의 식별자.

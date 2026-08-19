@@ -57,12 +57,14 @@ AI가 생성한 리포트를 SQLite에 보존하고, 목록 조회·불러오기
 | `update_report` | `report_id`, `title?`, `content?`, `research_question?`, `papers?`, `tags?`, `status?` | `version`, `updated_at` |
 | `delete_report` | `report_id` | 삭제 건수 |
 | `list_report_revisions` | `report_id` | 버전 목록 (본문 제외) |
+| `get_report_revision` | `report_id`, `version` | 해당 판의 제목·본문·참고문헌 |
 | `restore_report_revision` | `report_id`, `version` | 새 `version` |
 
 - `papers`는 `[{openalex_id, title, publication_year}]` 배열이며 `position`은 배열 순서로 서버가 부여한다.
 - `update_report`는 부분 수정이다. 전달되지 않은 필드는 변경하지 않는다.
 - `papers`와 `tags`를 전달하면 해당 목록 **전체를 교체**한다. 부분 추가·삭제는 지원하지 않는다.
-- 본문은 컨텍스트를 크게 차지하므로 `list_reports`와 `list_report_revisions`는 본문을 반환하지 않는다.
+- 본문은 컨텍스트를 크게 차지하므로 `list_reports`와 `list_report_revisions`는 본문을 반환하지 않는다. 목록과 본문 조회는 짝을 이룬다. `list_reports`에는 `get_report`가, `list_report_revisions`에는 `get_report_revision`이 대응한다.
+- `get_report_revision`은 조회 전용이며 리포트를 바꾸지 않는다. 되돌리기 전에 내용을 확인할 수 있어야 복원이 상태를 소모하지 않는다. 현재 판은 이력에 없으므로 `get_report`로 조회한다.
 - `get_papers_by_id`는 `openalex_id`, `title`, `authors`, `publication_year`, `doi`, `venue`, `type`, `cited_by_count`, `abstract`, `landing_page_url`을 돌려준다. 검색을 거치지 않아도 논문 하나를 완전히 파악할 수 있도록 자족적으로 구성한다.
 - 두 논문 Tool은 같은 빌더를 공유한다. 검색 응답은 경량 서지이고, 상세 조회는 거기에 `venue`와 `abstract`만 더한 것이다. 같은 논문이 Tool에 따라 다른 형식으로 보이지 않아야 LLM이 식별자를 그대로 주고받을 수 있다.
 
@@ -138,12 +140,13 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 4. 태그만 바꾸면 `version`이 오르지 않고 `updated_at`만 갱신된다.
 5. 참고문헌을 바꾼 뒤 v1을 복원하면 본문과 참고문헌이 함께 v1 상태가 되고 `version`은 3이 된다.
 6. 리포트를 삭제하면 해당 `report_papers`·`report_tags`·`report_revisions` 행이 남지 않는다.
-7. 저장된 리포트의 `openalex_id` 목록을 그대로 `get_papers_by_id`에 넘기면 초록을 포함한 상세가 돌아온다.
-8. 존재하지 않는 식별자를 섞어 호출하면 정상 논문은 `papers`에, 없는 식별자는 `missing`에 들어간다.
-9. `source.display_name`이 없고 `raw_source_name`만 있는 논문에서 `venue`가 채워진다.
-10. 초록이 없는 논문에서 `abstract`가 `null`이고 나머지 필드는 정상이다.
-11. `search_papers_by_title` 응답에 `cited_by_count`와 `type`이 포함되고 초록은 포함되지 않는다.
-12. 검색으로 얻은 `openalex_id`를 그대로 `get_papers_by_id`에 넣었을 때 반환된 `openalex_id`가 입력과 문자열까지 일치한다.
+7. `get_report_revision`으로 이전 판의 본문과 참고문헌을 읽어도 `version`·본문·이력 건수가 변하지 않는다.
+8. 저장된 리포트의 `openalex_id` 목록을 그대로 `get_papers_by_id`에 넘기면 초록을 포함한 상세가 돌아온다.
+9. 존재하지 않는 식별자를 섞어 호출하면 정상 논문은 `papers`에, 없는 식별자는 `missing`에 들어간다.
+10. `source.display_name`이 없고 `raw_source_name`만 있는 논문에서 `venue`가 채워진다.
+11. 초록이 없는 논문에서 `abstract`가 `null`이고 나머지 필드는 정상이다.
+12. `search_papers_by_title` 응답에 `cited_by_count`와 `type`이 포함되고 초록은 포함되지 않는다.
+13. 검색으로 얻은 `openalex_id`를 그대로 `get_papers_by_id`에 넣었을 때 반환된 `openalex_id`가 입력과 문자열까지 일치한다.
 
 ## Constraints
 
