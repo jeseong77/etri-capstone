@@ -141,12 +141,13 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 
 - DB 파일은 저장소 루트의 `reports.db`이며 환경변수 `RESEARCH_DB_PATH`로 덮어쓸 수 있다. `.gitignore`가 이미 `*.db`를 무시하므로 추가 설정은 없다.
 - `openalex_id`는 `W2741809807` 형태로 정규화해 저장한다. OpenAlex는 `https://openalex.org/W...` 전체 URL을 반환하므로 저장 직전에 접두어를 제거한다.
+- OpenAlex API 키는 `OPENALEX_API_KEY` 환경변수로 읽는다. 저장소 루트에 `.env`가 있으면 Server 기동 시 표준 라이브러리 로더가 읽어 채우며, 실행 환경이 이미 넘긴 값이 우선한다. dotenv 의존성은 추가하지 않는다. `.env`는 `.gitignore`에 포함되어 커밋되지 않는다.
 - 타임스탬프는 SQLite `CURRENT_TIMESTAMP`가 만드는 UTC 문자열을 그대로 쓴다.
 - 단일 프로세스·단일 클라이언트 전제이므로 WAL 모드를 켜지 않는다.
 
 ## Open risks
 
-- `requirements.txt`의 `mcp==2.0.0`과 `server.py`의 `from mcp.server import MCPServer`가 실제 설치 환경에서 동작하는지 검증되지 않았다. 구현 착수 전에 기존 서버가 뜨는지 확인해야 한다.
+- `mcp==2.0.0` 설치와 `MCPServer` API 동작은 확인했다. 다만 실제 MCP Host를 붙여 LLM이 Tool을 선택·호출하는 종단 흐름은 아직 검증되지 않았다. Tool 설명의 변별력과 `papers` 인자 스키마의 실사용 적합성이 여기서 처음 드러난다.
 - 초록을 검색·저장 어느 쪽에서도 확보하지 않으므로, README의 "연구 목적에 따른 데이터 비교"는 제목·저자·연도 수준으로 제한된다.
 - OpenAlex가 중복 work를 병합하면 저장된 `openalex_id`가 무효해질 수 있다. 다만 `cited_title`과 `cited_year`가 남아 있어 참고문헌 표시 자체는 깨지지 않는다.
 - `format`과 `status`의 `CHECK` 값 집합을 나중에 바꾸려면 SQLite 특성상 테이블 재생성이 필요하다.
