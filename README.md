@@ -77,13 +77,45 @@ MCP Host는 위 명령으로 Server를 실행하고 표준 입력과 표준 출�
 
 ## 제공 Tool
 
+### 논문 검색
+
 ```text
 search_papers_by_title
 ```
 
 입력한 논문명을 OpenAlex에서 검색하고 관련 논문 목록을 반환한다.
 
-OpenAlex API 키가 있다면 실행 환경의 `OPENALEX_API_KEY` 값으로 전달할 수 있다. 기본적인 검색은 API 키 없이도 실행할 수 있다.
+OpenAlex API 키가 있다면 `OPENALEX_API_KEY` 값으로 전달한다. 기본적인 검색은 API 키 없이도 실행할 수 있다.
+
+키는 저장소 루트의 `.env`에 적어두면 Server 기동 시 자동으로 읽는다. `.env`는 `.gitignore`에 포함되어 있어 커밋되지 않는다.
+
+```text
+OPENALEX_API_KEY=발급받은_키
+```
+
+실행 환경이 같은 이름의 환경변수를 이미 넘겨준 경우에는 그쪽이 우선한다. MCP Host 설정에서 직접 넘기고 싶다면 `.env` 없이 그렇게 해도 된다.
+
+### 리포트 저장소
+
+```text
+save_report              리포트를 참고문헌·태그와 함께 저장
+list_reports             목록 조회, 상태와 태그로 필터
+get_report               본문·참고문헌·태그까지 전부 불러오기
+update_report            부분 수정, 직전 판은 자동 보관
+delete_report            삭제, 참고문헌·태그·이력이 함께 사라짐
+list_report_revisions    개정 이력 조회
+restore_report_revision  이전 버전으로 되돌리기
+```
+
+제목·본문·참고문헌 중 하나라도 바뀌면 직전 판이 개정 이력에 보관되고 `version`이 1 오른다. 연구 질문·태그·상태만 바꾸면 `version`은 오르지 않는다. 되돌리기도 하나의 개정으로 기록되므로 되돌린 뒤 다시 앞으로 돌아갈 수 있다.
+
+참고문헌은 OpenAlex 식별자와 인용 시점의 제목·발행 연도만 보관한다. 초록이나 피인용수처럼 변하는 값은 저장하지 않고 필요할 때 OpenAlex에서 조회한다.
+
+## 데이터 보존
+
+리포트는 저장소 루트의 `reports.db`에 SQLite로 저장된다. Server를 처음 실행할 때 파일과 테이블이 만들어지고 이후 실행에서는 기존 데이터를 그대로 사용한다. 경로를 바꾸려면 실행 환경의 `RESEARCH_DB_PATH` 값을 지정한다.
+
+스키마와 Tool 계약은 `SPEC.md`에 정리되어 있다.
 
 ## 프로젝트 스킬
 
