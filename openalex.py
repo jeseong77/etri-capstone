@@ -28,6 +28,14 @@ WORK_FIELDS = (
 )
 ABSTRACT_FIELDS = "id,display_name,abstract_inverted_index"
 
+# 정렬 이름을 OpenAlex가 아는 값으로 옮긴다. 부르는 쪽은 API 문법을 몰라도 된다.
+SORT_OPTIONS = {
+    "citations": "cited_by_count:desc",
+    "newest": "publication_date:desc",
+    "oldest": "publication_date:asc",
+    "fwci": "fwci:desc",
+}
+
 
 class OpenAlexError(Exception):
     """OpenAlex 호출이 실패했을 때 사람이 읽을 안내를 담는다."""
@@ -197,6 +205,7 @@ def search(
     from_year: int | None = None,
     to_year: int | None = None,
     title_must_include: str | None = None,
+    sort: str = "citations",
     api_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """OpenAlex에서 논문을 찾는다.
@@ -205,11 +214,17 @@ def search(
     제목 검색은 filter 문법을 쓰는데 그 안에서 쉼표는 조건 구분자다.
     그래서 제목에 쉼표가 있으면 400이 나므로 빈칸으로 바꿔서 보낸다.
     """
+    if sort not in SORT_OPTIONS:
+        raise ValueError(
+            "sort는 %s 중 하나여야 합니다. 받은 값: %r"
+            % (", ".join(sorted(SORT_OPTIONS)), sort)
+        )
+
     filters: list[str] = []
     params: dict[str, Any] = {
         "per_page": limit,
         "select": WORK_FIELDS,
-        "sort": "cited_by_count:desc",
+        "sort": SORT_OPTIONS[sort],
     }
 
     if scope == "title":

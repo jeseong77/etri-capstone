@@ -110,6 +110,14 @@ def _store_papers(openalex_ids: list[str]) -> list[int]:
 SOURCE_OPENALEX = "openalex"
 SOURCE_CROSSREF = "crossref"
 
+# 정렬 기준. 부르는 쪽이 쓸 이름과 그 뜻을 한 곳에 모아 둔다.
+SORT_CHOICES = {
+    "citations": "인용수 많은 순",
+    "newest": "최신순",
+    "oldest": "오래된 순",
+    "fwci": "분야 보정 인용 지수 높은 순 (OpenAlex만)",
+}
+
 
 def _crossref_summary(fields: dict[str, Any]) -> dict[str, Any]:
     """Crossref 결과를 검색 결과 목록 모양으로 줄인다."""
@@ -134,6 +142,7 @@ def _search(
     from_year: int | None,
     to_year: int | None,
     title_must_include: str | None,
+    sort: str,
     source: str,
 ) -> dict[str, Any]:
     """정해진 출처에서 논문을 찾는다.
@@ -143,10 +152,16 @@ def _search(
     사용량 제한이 없어 그때도 논문을 찾을 수 있다. 어느 쪽을 썼는지는
     source_used에 담아 숨기지 않는다.
     """
+    if sort not in SORT_CHOICES:
+        raise ValueError(
+            "sort는 %s 중 하나여야 합니다. 받은 값: %r"
+            % (", ".join(sorted(SORT_CHOICES)), sort)
+        )
+
     def from_openalex() -> list[dict[str, Any]]:
         return openalex.search(
             query, limit, scope=scope, from_year=from_year, to_year=to_year,
-            title_must_include=title_must_include, api_key=_api_key(),
+            title_must_include=title_must_include, sort=sort, api_key=_api_key(),
         )
 
     def from_crossref() -> list[dict[str, Any]]:
@@ -155,7 +170,7 @@ def _search(
         bibliographic = "" if scope == "title" else query
         found = crossref.search(
             bibliographic or query, limit, title_query=title_query,
-            from_year=from_year, to_year=to_year,
+            from_year=from_year, to_year=to_year, sort=sort,
         )
         return [_crossref_summary(f) for f in found]
 
@@ -164,6 +179,7 @@ def _search(
         "from_year": from_year,
         "to_year": to_year,
         "title_must_include": title_must_include,
+        "sort": sort,
     }
 
     if source == SOURCE_CROSSREF:
@@ -195,6 +211,7 @@ def search_papers_by_title(
     limit: int = DEFAULT_RESULT_LIMIT,
     from_year: int | None = None,
     to_year: int | None = None,
+    sort: str = "citations",
     source: str = "auto",
 ) -> dict[str, Any]:
     """논문 제목으로 검색한다. 찾는 논문 이름을 알 때 쓴다.
@@ -204,6 +221,8 @@ def search_papers_by_title(
         limit: 받을 논문 수. 기본 5, 최대 10.
         from_year: 이 해부터. 최근 5년을 보려면 올해에서 4를 뺀 값을 넣는다.
         to_year: 이 해까지. 생략하면 제한하지 않는다.
+        sort: citations(인용수 많은 순, 기본), newest(최신순), oldest(오래된 순),
+            fwci(분야 보정 인용 지수 순) 중 하나. fwci는 OpenAlex에만 있다.
         source: openalex, crossref, auto 중 하나. 기본 auto는 OpenAlex를
             먼저 쓰고 실패하면 Crossref로 넘어간다.
     """
@@ -212,7 +231,8 @@ def search_papers_by_title(
 
     return _guard(lambda: _search(
         title.strip(), _clamp_limit(limit), scope="title",
-        from_year=from_year, to_year=to_year, title_must_include=None, source=source,
+        from_year=from_year, to_year=to_year, title_must_include=None,
+        sort=sort, source=source,
     ))
 
 
@@ -223,6 +243,7 @@ def search_papers_by_topic(
     from_year: int | None = None,
     to_year: int | None = None,
     title_must_include: str | None = None,
+    sort: str = "citations",
     source: str = "auto",
 ) -> dict[str, Any]:
     """연구 주제나 질문으로 검색한다. 제목뿐 아니라 초록과 본문까지 훑는다.
@@ -241,6 +262,10 @@ def search_papers_by_topic(
         from_year: 이 해부터. 최근 5년을 보려면 올해에서 4를 뺀 값을 넣는다.
         to_year: 이 해까지. 생략하면 제한하지 않는다.
         title_must_include: 제목에 반드시 들어가야 할 낱말.
+        sort: citations(인용수 많은 순, 기본), newest(최신순), oldest(오래된 순),
+            fwci(분야 보정 인용 지수 순) 중 하나. 인용수 순으로 보면 인용이 쌓일
+            시간이 있던 오래된 논문이 앞에 오므로, 최근 동향을 보려면 newest를 쓴다.
+            fwci는 OpenAlex에만 있어서 Crossref로 넘어가면 쓸 수 없다.
         source: openalex, crossref, auto 중 하나. 기본 auto는 OpenAlex를
             먼저 쓰고 실패하면 Crossref로 넘어간다.
     """
@@ -250,7 +275,7 @@ def search_papers_by_topic(
     return _guard(lambda: _search(
         query.strip(), _clamp_limit(limit), scope="topic",
         from_year=from_year, to_year=to_year,
-        title_must_include=title_must_include, source=source,
+        title_must_include=title_must_include, sort=sort, source=source,
     ))
 
 

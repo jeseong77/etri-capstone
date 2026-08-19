@@ -29,6 +29,14 @@ SELECT_FIELDS = (
 
 TAG_PATTERN = re.compile(r"<[^>]+>")
 
+# 정렬 이름을 Crossref가 아는 (필드, 방향)으로 옮긴다.
+# fwci는 Crossref에 없는 지표라 여기 없다.
+SORT_OPTIONS = {
+    "citations": ("is-referenced-by-count", "desc"),
+    "newest": ("published", "desc"),
+    "oldest": ("published", "asc"),
+}
+
 
 class CrossrefError(Exception):
     """Crossref 호출이 실패했을 때 사람이 읽을 안내를 담는다."""
@@ -131,6 +139,7 @@ def search(
     title_query: str | None = None,
     from_year: int | None = None,
     to_year: int | None = None,
+    sort: str = "citations",
 ) -> list[dict[str, Any]]:
     """Crossref에서 논문을 찾는다. 인용수가 많은 순서로 준다.
 
@@ -146,12 +155,24 @@ def search(
             % (from_year, to_year)
         )
 
+    if sort == "fwci":
+        raise ValueError(
+            "Crossref에는 fwci(분야 보정 인용 지수)가 없어 그 기준으로 정렬할 수 "
+            "없습니다. citations로 정렬하거나 OpenAlex를 쓰세요."
+        )
+    if sort not in SORT_OPTIONS:
+        raise ValueError(
+            "sort는 %s 중 하나여야 합니다. 받은 값: %r"
+            % (", ".join(sorted(SORT_OPTIONS)), sort)
+        )
+    sort_field, sort_order = SORT_OPTIONS[sort]
+
     params: dict[str, Any] = {
         "query.bibliographic": query,
         "rows": limit,
         "filter": ",".join(_date_filters(from_year, to_year)),
-        "sort": "is-referenced-by-count",
-        "order": "desc",
+        "sort": sort_field,
+        "order": sort_order,
         "select": SELECT_FIELDS,
     }
     if title_query:
