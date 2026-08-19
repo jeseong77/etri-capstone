@@ -59,6 +59,10 @@ SAFE_LINK_PREFIXES = ("http://", "https://", "mailto:", "#", "/")
 
 def _link(match: re.Match[str]) -> str:
     label, url = match.group(1), match.group(2).strip()
+    # // 로 시작하는 주소는 같은 규약으로 밖에 나가는 링크가 된다. 슬래시
+    # 하나로 시작하는 같은 서버 안의 주소만 허용하고 이것은 막는다.
+    if url.startswith("//"):
+        return match.group(0)
     if not url.lower().startswith(SAFE_LINK_PREFIXES):
         # 허용하지 않는 주소는 링크로 만들지 않고 원래 글자를 그대로 남긴다.
         return match.group(0)
@@ -278,7 +282,11 @@ def export_dir() -> Path:
 
 def to_markdown(report: dict[str, Any]) -> str:
     """본문에 참고 논문 출처 절을 덧붙인다."""
-    lines = ["# " + report["title"], "", report["body_markdown"].rstrip(), "", "## 참고 논문", ""]
+    found = report.get("keywords") or []
+    lines = ["# " + report["title"], ""]
+    if found:
+        lines += ["대표 키워드: " + ", ".join(found), ""]
+    lines += [report["body_markdown"].rstrip(), "", "## 참고 논문", ""]
     for paper in report["papers"]:
         link = paper.get("doi") or paper.get("landing_page_url") or ""
         bits = [
@@ -326,7 +334,13 @@ def to_html(report: dict[str, Any], generated_at: str) -> str:
     template = TEMPLATE_PATH.read_text(encoding="utf-8")
     stamp = generated_at[:16]
     updated = report.get("updated_at")
+    found = report.get("keywords") or []
     values = {
+        "KEYWORDS_BLOCK": (
+            '<ul class="keywords">'
+            + "".join("<li>%s</li>" % _esc(word) for word in found)
+            + "</ul>"
+        ) if found else "",
         "TITLE": _esc(report["title"]),
         "CREATED_AT": _esc((report.get("created_at") or "")[:10]),
         "UPDATED_AT_BLOCK": "<span>수정 %s</span>" % _esc(updated[:10]) if updated else "",

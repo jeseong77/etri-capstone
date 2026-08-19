@@ -63,6 +63,14 @@ body {
 .report-meta { margin: 0; color: var(--text-secondary); font-size: 13px; }
 .report-meta span + span::before { content: " · "; color: var(--text-muted); }
 
+/* ---------- 대표 키워드 ---------- */
+.keywords { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
+.keywords li {
+  border: 1px solid var(--border); border-radius: 3px;
+  padding: 1px 8px; font-size: 12px; color: var(--text-secondary);
+}
+@media print { .keywords li { border-color: #cfcec9; } }
+
 /* ---------- 본문 ---------- */
 .report-body h1 { font-size: 22px; margin: 32px 0 12px; }
 .report-body h2 { font-size: 19px; margin: 28px 0 10px; }
@@ -153,6 +161,7 @@ tbody tr:last-child th, tbody tr:last-child td { border-bottom: none; }
 
 <header class="report-header">
   <h1>{{TITLE}}</h1>
+  {{KEYWORDS_BLOCK}}
   <p class="report-meta">
     <span>작성 {{CREATED_AT}}</span>{{UPDATED_AT_BLOCK}}<span>참고 논문 {{PAPER_COUNT}}건</span>
   </p>

@@ -87,6 +87,51 @@ body {
 .row .go { color: var(--text-muted); display: flex; align-items: center; }
 .row:hover .go { color: var(--series-1); }
 
+/* ---------- 대표 키워드 ---------- */
+.keywords {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  margin: 8px 0 0; padding: 0; list-style: none;
+}
+.keywords li {
+  border: 1px solid var(--border); border-radius: 3px;
+  padding: 1px 8px; font-size: 12px; color: var(--text-secondary);
+}
+.doc-meta + .keywords { margin: -18px 0 26px; }
+
+/* ---------- 단추 ---------- */
+button.ghost, button.primary {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 30px; padding: 3px 10px;
+  border-radius: 4px; cursor: pointer;
+  font: inherit; font-size: 12.5px; white-space: nowrap;
+}
+button.ghost {
+  border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--text-secondary);
+}
+button.ghost:hover:not(:disabled) { color: var(--series-1); border-color: var(--series-1); }
+button.primary {
+  border: 1px solid var(--series-1);
+  background: var(--series-1); color: #ffffff;
+}
+button.ghost:disabled, button.primary:disabled { opacity: 0.55; cursor: default; }
+
+.title-line { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.title-line .doc-title { flex: 1 1 auto; min-width: 0; }
+
+.title-edit { margin: 4px 0 10px; }
+.title-edit input {
+  width: 100%; padding: 6px 9px;
+  border: 1px solid var(--series-1); border-radius: 4px;
+  background: var(--surface); color: var(--text-primary);
+  font: inherit; font-size: 24px; line-height: 1.3;
+}
+.title-edit-actions { display: flex; gap: 8px; margin-top: 8px; }
+
+.inline-note { margin: 6px 0 0; color: var(--text-muted); font-size: 12.5px; }
+.inline-error { margin: 6px 0 0; color: #b3261e; font-size: 12.5px; }
+@media (prefers-color-scheme: dark) { .inline-error { color: #f2b8b5; } }
+
 /* ---------- 상세 ---------- */
 .backlink {
   display: inline-flex; align-items: center; gap: 6px;
@@ -98,7 +143,7 @@ body {
 
 .doc-title { margin: 4px 0 10px; font-size: 27px; line-height: 1.3; letter-spacing: -0.01em; }
 .doc-meta {
-  display: flex; gap: 16px; flex-wrap: wrap;
+  display: flex; gap: 16px; flex-wrap: wrap; align-items: center;
   color: var(--text-secondary); font-size: 13px;
   border-bottom: 2px solid var(--text-primary);
   padding-bottom: 14px; margin-bottom: 30px;

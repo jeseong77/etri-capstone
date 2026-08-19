@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS reports (
   id            INTEGER PRIMARY KEY,
   title         TEXT NOT NULL,
   body_markdown TEXT NOT NULL,
+  keywords      TEXT,
   created_at    TEXT NOT NULL,
   updated_at    TEXT
 );
@@ -129,9 +130,34 @@ def connect() -> sqlite3.Connection:
     return connection
 
 
+# 나중에 새로 생긴 칸들. 이미 만들어진 DB 파일에도 붙여 준다.
+ADDED_COLUMNS = (
+    ("reports", "keywords", "TEXT"),
+)
+
+
 def init_schema() -> None:
     with connect() as connection:
         connection.executescript(SCHEMA)
+        _add_missing_columns(connection)
+
+
+def _add_missing_columns(connection: sqlite3.Connection) -> None:
+    """예전에 만든 DB 파일에 새로 생긴 칸을 붙인다.
+
+    CREATE TABLE IF NOT EXISTS 는 표가 이미 있으면 아무 일도 하지 않으므로,
+    칸을 새로 넣어도 옛 파일에는 생기지 않는다. 그렇다고 파일을 지우면
+    저장해 둔 리포트가 함께 사라지니 빠진 칸만 붙인다.
+    """
+    for table, column, kind in ADDED_COLUMNS:
+        existing = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(%s)" % table)
+        }
+        if column not in existing:
+            connection.execute(
+                "ALTER TABLE %s ADD COLUMN %s %s" % (table, column, kind)
+            )
 
 
 def _dump_list(values: Any) -> str | None:
@@ -303,12 +329,25 @@ def update_report(
     return get_report(report_id)
 
 
+def set_report_keywords(report_id: int, words: list[str]) -> dict[str, Any]:
+    """리포트를 대표하는 낱말을 저장한다."""
+    with connect() as connection:
+        cursor = connection.execute(
+            "UPDATE reports SET keywords = ?, updated_at = ? WHERE id = ?",
+            (_dump_list(words), now_iso(), report_id),
+        )
+        if cursor.rowcount == 0:
+            raise NotFound("report_id %s 를 찾을 수 없습니다." % report_id)
+    return get_report(report_id)
+
+
 def get_report(report_id: int) -> dict[str, Any]:
     with connect() as connection:
         row = connection.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
         if row is None:
             raise NotFound("report_id %s 를 찾을 수 없습니다." % report_id)
         report = dict(row)
+        report["keywords"] = _load_list(report.get("keywords"))
         papers = connection.execute(
             "SELECT p.* FROM papers p JOIN report_papers rp ON rp.paper_id = p.id "
             "WHERE rp.report_id = ? ORDER BY p.cited_by_count DESC",
@@ -322,12 +361,17 @@ def list_reports() -> dict[str, Any]:
     with connect() as connection:
         total = connection.execute("SELECT COUNT(*) AS n FROM reports").fetchone()["n"]
         rows = connection.execute(
-            "SELECT r.id AS report_id, r.title, r.created_at, r.updated_at, "
+            "SELECT r.id AS report_id, r.title, r.keywords, r.created_at, r.updated_at, "
             "(SELECT COUNT(*) FROM report_papers rp WHERE rp.report_id = r.id) AS paper_count "
             "FROM reports r ORDER BY r.created_at DESC LIMIT ?",
             (LIST_LIMIT,),
         ).fetchall()
-    return {"total": total, "returned": len(rows), "reports": [dict(r) for r in rows]}
+    reports = []
+    for row in rows:
+        report = dict(row)
+        report["keywords"] = _load_list(report.get("keywords"))
+        reports.append(report)
+    return {"total": total, "returned": len(rows), "reports": reports}
 
 
 def delete_report(report_id: int) -> None:

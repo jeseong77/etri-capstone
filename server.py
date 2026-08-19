@@ -25,6 +25,7 @@ import crossref
 import crosscheck
 import db
 import openalex
+import papers
 import report_render
 import semantic_scholar
 
@@ -36,15 +37,15 @@ SUMMARY_MAX_TOKENS = 500
 # 이보다 크게 두면 Host가 기다리다 끊어 버리고 받아둔 것도 남지 않는다.
 MAX_COMPARE_IDS = 25
 
+# 한 번에 교차 확인할 논문 수 상한. 논문마다 다른 출처에 한 번씩 물으므로
+# 이보다 크게 두면 Host가 기다리다 끊어 버린다.
+MAX_VERIFY_PAPERS = 25
+
 server = MCPServer(
     name="openalex-research",
     title="OpenAlex 연구 지원",
     description="OpenAlex 논문 검색·비교와 리포트 보존을 제공합니다.",
 )
-
-
-def _api_key() -> str | None:
-    return os.getenv("OPENALEX_API_KEY")
 
 
 def _guard(action: Callable[[], Any]) -> Any:
@@ -67,43 +68,6 @@ def _guard(action: Callable[[], Any]) -> Any:
 
 def _clamp_limit(limit: int) -> int:
     return max(1, min(limit, MAX_RESULT_LIMIT))
-
-
-def _fetch_fields(paper_ref: str) -> dict[str, Any]:
-    """논문 식별자를 보고 알맞은 출처에서 받아온다.
-
-    W로 시작하면 OpenAlex의 id이고, 10. 으로 시작하면 DOI다.
-    DOI는 Crossref로 받는다. OpenAlex로도 받을 수 있지만 그쪽은
-    DOI 조회에 사용량을 쓰고 Crossref는 쓰지 않는다.
-    """
-    if openalex._looks_like_doi(paper_ref):
-        return crossref.fetch_one(paper_ref)
-    work = openalex.fetch_one(paper_ref, api_key=_api_key())
-    return openalex.to_paper_fields(work)
-
-
-def _store_paper(paper_ref: str) -> int:
-    """논문을 받아 저장하고 paper_id를 돌려준다."""
-    fields = _fetch_fields(paper_ref)
-    paper_id = db.upsert_paper(fields)
-    db.set_abstract(paper_id, fields.get("abstract"))
-    return paper_id
-
-
-def _store_papers(openalex_ids: list[str]) -> list[int]:
-    """여러 논문을 받아 저장하고 paper_id 목록을 돌려준다.
-
-    먼저 전부 받아온 다음에 저장한다. 받으면서 바로 저장하면 중간에 하나가
-    실패했을 때 앞의 몇 건만 저장된 채로 남아, 어떤 리포트도 참조하지 않는
-    논문이 목록에 끼게 된다.
-    """
-    fetched = [_fetch_fields(paper_ref) for paper_ref in openalex_ids]
-    paper_ids = []
-    for fields in fetched:
-        paper_id = db.upsert_paper(fields)
-        db.set_abstract(paper_id, fields.get("abstract"))
-        paper_ids.append(paper_id)
-    return paper_ids
 
 
 # ---------------------------------------------------------------- 검색
@@ -162,7 +126,7 @@ def _search(
     def from_openalex() -> list[dict[str, Any]]:
         return openalex.search(
             query, limit, scope=scope, from_year=from_year, to_year=to_year,
-            title_must_include=title_must_include, sort=sort, api_key=_api_key(),
+            title_must_include=title_must_include, sort=sort, api_key=papers.api_key(),
         )
 
     def from_crossref() -> list[dict[str, Any]]:
@@ -184,23 +148,23 @@ def _search(
     }
 
     if source == SOURCE_CROSSREF:
-        papers = from_crossref()
-        return {**base, "source_used": SOURCE_CROSSREF, "count": len(papers), "papers": papers}
+        found = from_crossref()
+        return {**base, "source_used": SOURCE_CROSSREF, "count": len(found), "papers": found}
 
     if source == SOURCE_OPENALEX:
-        papers = from_openalex()
-        return {**base, "source_used": SOURCE_OPENALEX, "count": len(papers), "papers": papers}
+        found = from_openalex()
+        return {**base, "source_used": SOURCE_OPENALEX, "count": len(found), "papers": found}
 
     try:
-        papers = from_openalex()
-        return {**base, "source_used": SOURCE_OPENALEX, "count": len(papers), "papers": papers}
+        found = from_openalex()
+        return {**base, "source_used": SOURCE_OPENALEX, "count": len(found), "papers": found}
     except openalex.OpenAlexError as error:
-        papers = from_crossref()
+        found = from_crossref()
         return {
             **base,
             "source_used": SOURCE_CROSSREF,
-            "count": len(papers),
-            "papers": papers,
+            "count": len(found),
+            "papers": found,
             "note": "OpenAlex가 실패해 Crossref로 찾았습니다: %s "
                     "Crossref에는 fwci 같은 분야 보정 지표가 없습니다." % error,
         }
@@ -280,18 +244,6 @@ def search_papers_by_topic(
     ))
 
 
-def _fetch_abstract(paper_ref: str) -> dict[str, Any]:
-    """식별자를 보고 초록을 받아올 곳을 고른다.
-
-    W로 시작하면 OpenAlex에서 받는다. DOI면 Semantic Scholar에서 받는다.
-    Crossref도 DOI로 논문을 주지만 초록은 대개 비어 있어서, 출판사가 초록을
-    넣지 않은 논문도 Semantic Scholar에는 있는 경우가 많다.
-    """
-    if openalex._looks_like_doi(paper_ref):
-        return semantic_scholar.fetch_abstract(paper_ref)
-    return openalex.fetch_abstract(paper_ref, api_key=_api_key())
-
-
 @server.tool(structured_output=True)
 def get_paper_abstract(paper_ref: str) -> dict[str, Any]:
     """논문 하나의 초록을 받아온다. 요약이나 기여를 쓰기 전 재료로 쓴다.
@@ -301,7 +253,7 @@ def get_paper_abstract(paper_ref: str) -> dict[str, Any]:
     Args:
         paper_ref: OpenAlex의 W-id 또는 DOI.
     """
-    return _guard(lambda: _fetch_abstract(paper_ref))
+    return _guard(lambda: papers.fetch_abstract(paper_ref))
 
 
 # ---------------------------------------------------------------- 비교 계산
@@ -371,7 +323,7 @@ def save_paper(openalex_id: str) -> dict[str, Any]:
         openalex_id: W로 시작하는 OpenAlex 논문 id.
     """
     def run() -> dict[str, Any]:
-        paper = db.get_paper(_store_paper(openalex_id))
+        paper = db.get_paper(papers.store(openalex_id))
         # 저장한 값이 앞뒤가 맞는지 바로 살펴본다. 네트워크를 더 쓰지 않는
         # 검사만 하므로 저장이 느려지지 않는다. 자세히 보려면 verify_paper 를 쓴다.
         warnings = crosscheck.local_flags(paper)
@@ -426,7 +378,7 @@ def refresh_paper(paper_id: int) -> dict[str, Any]:
 
     def run() -> dict[str, Any]:
         paper = db.get_paper(paper_id)
-        _store_paper(paper["external_id"])
+        papers.store(paper["external_id"])
         return db.get_paper(paper_id)
 
     return _guard(run)
@@ -446,7 +398,7 @@ def refresh_all_papers() -> dict[str, Any]:
         updated = 0
         for _paper_id, _source, external_id in refs:
             try:
-                _store_paper(external_id)
+                papers.store(external_id)
                 updated += 1
             except (openalex.OpenAlexError, crossref.CrossrefError) as error:
                 return {
@@ -503,8 +455,11 @@ def verify_paper(paper_id: int) -> dict[str, Any]:
 def verify_report(report_id: int) -> dict[str, Any]:
     """리포트가 근거로 삼은 논문 전체를 한 번에 확인한다.
 
-    의심스러운 논문만 골라 돌려준다. 리포트를 내보내기 전에 부르면 틀린
-    숫자를 근거로 쓴 곳이 있는지 알 수 있다.
+    판정을 셋으로 나눠 돌려준다. suspect 는 의심 신호가 있는 것, verified 는
+    다른 곳과 대조해 어긋남이 없던 것, unverified 는 대조를 못 한 것이다.
+    unverified 는 값이 맞다는 뜻이 아니므로 함께 돌려준다.
+
+    리포트를 내보내기 전에 부르면 틀린 숫자를 근거로 쓴 곳이 있는지 알 수 있다.
 
     Args:
         report_id: 확인할 리포트 번호.
@@ -512,15 +467,30 @@ def verify_report(report_id: int) -> dict[str, Any]:
 
     def run() -> dict[str, Any]:
         report = db.get_report(report_id)
-        checked = [crosscheck.verify(paper) for paper in report["papers"]]
-        suspect = [item for item in checked if not item["trustworthy"]]
+        cited = report["papers"][:MAX_VERIFY_PAPERS]
+        skipped = len(report["papers"]) - len(cited)
+        # 대량 확인에서는 제목 검색을 건너뛴다. 논문마다 요청이 하나 더 늘어
+        # 스무 편이 넘으면 Host가 기다리다 끊는다. 한 편을 자세히 보려면
+        # verify_paper 를 쓴다.
+        results = [crosscheck.verify(paper, check_titles=False) for paper in cited]
+        by_verdict = {
+            name: [r for r in results if r["verdict"] == name]
+            for name in (crosscheck.VERDICT_SUSPECT,
+                         crosscheck.VERDICT_VERIFIED,
+                         crosscheck.VERDICT_UNVERIFIED)
+        }
         return {
             "report_id": report_id,
             "title": report["title"],
-            "checked": len(checked),
-            "suspect_count": len(suspect),
-            "all_trustworthy": not suspect,
-            "suspect": suspect,
+            "checked": len(results),
+            "skipped": skipped,
+            "counts": {name: len(items) for name, items in by_verdict.items()},
+            "suspect": by_verdict[crosscheck.VERDICT_SUSPECT],
+            "unverified": [
+                {"paper_id": r["paper_id"], "title": r["title"],
+                 "reason": r["compared_with"].get("reason")}
+                for r in by_verdict[crosscheck.VERDICT_UNVERIFIED]
+            ],
         }
 
     return _guard(run)
@@ -595,7 +565,7 @@ async def summarize_paper(paper_id: int, context: Context) -> dict[str, Any]:
     abstract = paper.get("abstract")
     if not abstract:
         try:
-            fetched = _fetch_abstract(paper["external_id"])
+            fetched = papers.fetch_abstract(paper["external_id"])
         except (openalex.OpenAlexError, semantic_scholar.SemanticScholarError) as error:
             return {"error": str(error)}
         abstract = fetched.get("abstract")
@@ -653,6 +623,135 @@ async def summarize_paper(paper_id: int, context: Context) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------- 대표 키워드
+
+KEYWORD_COUNT = 6
+
+# 프롬프트에 넣는 초록 길이를 제한한다. 논문 일곱 편의 초록을 그대로 넣으면
+# 만 자가 넘어 Host LLM 이 다 읽기 전에 잘린다.
+ABSTRACT_CHARS_FOR_KEYWORDS = 700
+
+
+def _keyword_material(papers: list[dict[str, Any]]) -> str:
+    """키워드를 뽑을 재료를 글로 늘어놓는다. 제목과 초록만 쓴다."""
+    blocks = []
+    for paper in papers:
+        abstract = (paper.get("abstract") or "").strip()
+        if len(abstract) > ABSTRACT_CHARS_FOR_KEYWORDS:
+            abstract = abstract[:ABSTRACT_CHARS_FOR_KEYWORDS] + " ..."
+        blocks.append(
+            "제목: %s" % paper.get("title")
+            + "\n초록: %s" % (abstract or "(없음)")
+        )
+    return "\n\n".join(blocks)
+
+
+def _split_keywords(text: str) -> list[str]:
+    """LLM이 준 글에서 낱말 목록을 꺼낸다.
+
+    줄로 나눠 오거나 쉼표로 나눠 오는 경우가 모두 있어서 둘 다 받아 준다.
+    앞에 붙는 번호와 붙임표는 떼어 낸다.
+    """
+    words: list[str] = []
+    for line in text.replace(",", "\n").split("\n"):
+        cleaned = line.strip().lstrip("-*0123456789. )").strip()
+        cleaned = cleaned.strip('"').strip("'").strip()
+        if cleaned and cleaned not in words:
+            words.append(cleaned)
+    return words[:KEYWORD_COUNT]
+
+
+KEYWORD_RULES = (
+    "이 리포트가 무엇을 다루는지 알려 주는 키워드를 %d개 이내로 뽑아라.\n"
+    "규칙:\n"
+    "- 한 줄에 하나씩 쓴다. 번호나 설명을 붙이지 않는다.\n"
+    "- 제목과 초록에 실제로 나온 개념만 쓴다. 없는 것을 지어내지 않는다.\n"
+    "- 한 논문에만 나오는 것보다 여러 논문에 걸친 개념을 앞에 둔다.\n"
+    "- 분야 이름처럼 너무 넓은 말과 특정 모델 이름처럼 너무 좁은 말은 피한다.\n"
+    "- 영어 용어가 굳어진 개념은 영어로 쓴다.\n"
+) % KEYWORD_COUNT
+
+
+@server.tool(structured_output=True)
+async def suggest_report_keywords(report_id: int, context: Context) -> dict[str, Any]:
+    """리포트를 대표하는 키워드를 참고 논문의 제목과 초록에서 뽑아 저장한다.
+
+    서버가 Host의 LLM에게 부탁한다. Host가 그 기능을 지원하지 않으면 저장하지
+    않고 재료만 돌려주므로, 그것을 읽고 set_report_keywords 로 넣으면 결과는
+    같다. 제목과 초록에 나온 개념만 쓰도록 지시하므로 없는 말이 붙지 않는다.
+
+    Args:
+        report_id: 키워드를 붙일 리포트 번호.
+    """
+    try:
+        report = db.get_report(report_id)
+    except db.NotFound as error:
+        return {"error": str(error)}
+
+    cited = report["papers"]
+    if not cited:
+        return {"error": "참고 논문이 없어 키워드를 뽑을 재료가 없습니다."}
+
+    material = _keyword_material(cited)
+    prompt = (
+        "다음은 한 리포트가 근거로 삼은 논문들의 제목과 초록이다.\n"
+        + KEYWORD_RULES
+        + "\n"
+        + material
+    )
+
+    if not _sampling_supported(context):
+        return {
+            "report_id": report_id,
+            "sampling_supported": False,
+            "material": material,
+            "note": "이 Host는 서버가 글을 부탁하는 기능을 지원하지 않습니다. 위 재료를 "
+                    "읽고 set_report_keywords(report_id, keywords)로 넣어 주세요.",
+        }
+
+    try:
+        answer = await _ask_llm(context, prompt)
+    except Exception as error:
+        return {
+            "report_id": report_id,
+            "material": material,
+            "error": "키워드 요청이 실패했습니다: %s. set_report_keywords로 직접 "
+                     "넣어 주세요." % error,
+        }
+
+    words = _split_keywords(answer)
+    if not words:
+        return {
+            "report_id": report_id,
+            "raw_answer": answer,
+            "error": "키워드를 읽어내지 못했습니다. set_report_keywords로 직접 넣어 주세요.",
+        }
+
+    saved = db.set_report_keywords(report_id, words)
+    return {
+        "report_id": report_id,
+        "keywords": saved["keywords"],
+        "sampling_supported": True,
+    }
+
+
+@server.tool(structured_output=True)
+def set_report_keywords(report_id: int, keywords: list[str]) -> dict[str, Any]:
+    """리포트의 대표 키워드를 직접 넣는다.
+
+    suggest_report_keywords 가 자동으로 채우지만, 내용을 고치고 싶을 때나
+    Host가 자동 요청을 지원하지 않을 때 이 Tool로 직접 넣는다.
+
+    Args:
+        report_id: 리포트 번호.
+        keywords: 대표 키워드 목록.
+    """
+    cleaned = [word.strip() for word in keywords if word and word.strip()]
+    if not cleaned:
+        return {"error": "키워드가 비어 있습니다."}
+    return _guard(lambda: db.set_report_keywords(report_id, cleaned[:KEYWORD_COUNT]))
+
+
 # ---------------------------------------------------------------- 비교 보존
 
 def _comparison_material(papers: list[dict[str, Any]]) -> str:
@@ -694,11 +793,11 @@ async def summarize_comparison(
         return {"error": "비교는 논문 두 건 이상이 필요합니다."}
 
     try:
-        papers = [db.get_paper(pid) for pid in paper_ids]
+        chosen = [db.get_paper(pid) for pid in paper_ids]
     except db.NotFound as error:
         return {"error": str(error)}
 
-    material = _comparison_material(papers)
+    material = _comparison_material(chosen)
     prompt = (
         "다음 논문들을 서로 비교하는 글을 한국어 Markdown으로 써라.\n"
         "각 논문이 무엇을 다르게 했는지, 어떤 지표에서 차이가 나는지 짚어라.\n"
@@ -810,7 +909,7 @@ def save_report(
         return {"error": "제목과 본문이 모두 필요합니다."}
 
     def run() -> dict[str, Any]:
-        paper_ids = _store_papers(openalex_ids)
+        paper_ids = papers.store_many(openalex_ids)
         return db.get_report(db.save_report(title.strip(), body_markdown, paper_ids))
 
     return _guard(run)
@@ -875,7 +974,7 @@ def add_report_papers(report_id: int, openalex_ids: list[str]) -> dict[str, Any]
         return {"error": "더할 논문 id를 넣어 주세요."}
 
     def run() -> dict[str, Any]:
-        paper_ids = _store_papers(openalex_ids)
+        paper_ids = papers.store_many(openalex_ids)
         added = db.add_report_papers(report_id, paper_ids)
         return {"report_id": report_id, "added": added, "report": db.get_report(report_id)}
 

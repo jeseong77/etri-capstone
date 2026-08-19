@@ -130,12 +130,12 @@ def short_id(openalex_id: str) -> str:
     그래서 DOI로 보이면 손대지 않고 그대로 돌려준다.
     """
     raw = (openalex_id or "").strip()
-    if _looks_like_doi(raw):
+    if looks_like_doi(raw):
         return raw
     return raw.rstrip("/").rsplit("/", 1)[-1]
 
 
-def _looks_like_doi(identifier: str) -> bool:
+def looks_like_doi(identifier: str) -> bool:
     """DOI는 10. 으로 시작하거나 doi.org 주소 형태로 온다."""
     return identifier.startswith("10.") or "doi.org/" in identifier
 
@@ -147,7 +147,7 @@ def _entity_path(identifier: str) -> str:
     DOI는 doi.org 주소 형태로 넘겨야 알아본다.
     """
     raw = (identifier or "").strip()
-    if _looks_like_doi(raw):
+    if looks_like_doi(raw):
         return raw if raw.startswith("http") else "https://doi.org/" + raw
     return raw.rstrip("/").rsplit("/", 1)[-1]
 

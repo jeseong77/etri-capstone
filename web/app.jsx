@@ -5,12 +5,26 @@
  *
  * 주소는 # 뒤에 붙인다. #/reports/3 을 그대로 북마크할 수 있다.
  */
-const { useCallback, useEffect, useState } = React;
+const { useCallback, useEffect, useRef, useState } = React;
 
-/* ---------- 자료 받아오기 ---------- */
+/* ---------- 자료 주고받기 ---------- */
 
 async function getJson(path) {
   const response = await fetch(path);
+  const data = await response.json();
+  if (!response.ok || data.error) {
+    throw new Error(data.error || "서버가 " + response.status + " 를 돌려주었습니다.");
+  }
+  return data;
+}
+
+/** 자료를 바꾸는 요청. Content-Type 을 붙여야 서버가 이 화면에서 온 것으로 인정한다. */
+async function postJson(path, body) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
   const data = await response.json();
   if (!response.ok || data.error) {
     throw new Error(data.error || "서버가 " + response.status + " 를 돌려주었습니다.");
@@ -34,7 +48,6 @@ function useRoute() {
   return route;
 }
 
-/** 주소를 바꿔 화면을 옮긴다. */
 function go(hash) {
   window.location.hash = hash;
   window.scrollTo(0, 0);
@@ -48,7 +61,6 @@ function num(value) {
   return value === null || value === undefined ? DASH : value.toLocaleString("ko-KR");
 }
 
-/** 2026-08-19T13:05:39+09:00 처럼 온 시각에서 날짜만 뽑는다. */
 function day(value) {
   return value ? String(value).slice(0, 10) : DASH;
 }
@@ -77,7 +89,40 @@ function IconBack() {
   );
 }
 
-/* ---------- 공통 상태 화면 ---------- */
+function IconPencil() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 20h4l10-10-4-4L4 16v4z" stroke="currentColor" strokeWidth="1.6"
+            strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M13.5 6.5l4 4" stroke="currentColor" strokeWidth="1.6"
+            strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function IconRefresh() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M20 12a8 8 0 1 1-2.3-5.6" stroke="currentColor" strokeWidth="1.6"
+            strokeLinecap="round" />
+      <path d="M20 4v4h-4" stroke="currentColor" strokeWidth="1.6"
+            strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/* ---------- 공통 조각 ---------- */
+
+function Keywords({ words }) {
+  if (!words || words.length === 0) return null;
+  return (
+    <ul className="keywords">
+      {words.map((word) => (
+        <li key={word}>{word}</li>
+      ))}
+    </ul>
+  );
+}
 
 function Loading({ what }) {
   return <div className="state">{what}을 불러오고 있습니다…</div>;
@@ -162,6 +207,7 @@ function ReportList() {
                   {report.updated_at ? <span>수정 {day(report.updated_at)}</span> : null}
                   <span>참고 논문 {num(report.paper_count)}건</span>
                 </span>
+                <Keywords words={report.keywords} />
               </span>
               <span className="go">
                 <IconChevron />
@@ -175,6 +221,126 @@ function ReportList() {
 }
 
 /* ---------- 상세 화면의 조각들 ---------- */
+
+/** 제목을 그 자리에서 고친다. 저장하면 서버가 돌려준 리포트로 갈아 끼운다. */
+function TitleEditor({ report, onSaved }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(report.title);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (editing && inputRef.current) inputRef.current.focus();
+  }, [editing]);
+
+  const start = () => {
+    setDraft(report.title);
+    setError(null);
+    setEditing(true);
+  };
+
+  const cancel = () => {
+    setEditing(false);
+    setError(null);
+  };
+
+  const save = async () => {
+    const title = draft.trim();
+    if (!title || title === report.title) {
+      cancel();
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const fresh = await postJson("/api/reports/" + report.id + "/title", { title });
+      onSaved(fresh);
+      setEditing(false);
+    } catch (problem) {
+      setError(problem.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!editing) {
+    return (
+      <div className="title-line">
+        <h1 className="doc-title">{report.title}</h1>
+        <button className="ghost" onClick={start} title="제목 수정">
+          <IconPencil /> 제목 수정
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="title-edit">
+      <input
+        ref={inputRef}
+        value={draft}
+        disabled={busy}
+        maxLength={300}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") save();
+          if (event.key === "Escape") cancel();
+        }}
+        aria-label="리포트 제목"
+      />
+      <div className="title-edit-actions">
+        <button className="primary" onClick={save} disabled={busy}>
+          {busy ? "저장 중…" : "저장"}
+        </button>
+        <button className="ghost" onClick={cancel} disabled={busy}>
+          취소
+        </button>
+      </div>
+      {error ? <p className="inline-error">{error}</p> : null}
+    </div>
+  );
+}
+
+/** 참고 논문의 지표를 출처에서 다시 받아온다. */
+function RefreshButton({ reportId, onRefreshed }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const fresh = await postJson("/api/reports/" + reportId + "/refresh");
+      onRefreshed(fresh);
+      setResult(fresh.refresh);
+    } catch (problem) {
+      setError(problem.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <React.Fragment>
+      <button className="ghost" onClick={run} disabled={busy} title="지표 다시 받기">
+        <IconRefresh /> {busy ? "새로 받는 중…" : "지표 새로 받기"}
+      </button>
+      {result ? (
+        <p className="inline-note">
+          {result.updated}건을 새로 받았습니다.
+          {result.failed.length > 0
+            ? " " + result.failed.length + "건은 실패했습니다: " +
+              result.failed.map((f) => f.reason).join(" / ")
+            : ""}
+        </p>
+      ) : null}
+      {error ? <p className="inline-error">{error}</p> : null}
+    </React.Fragment>
+  );
+}
 
 function PaperTable({ papers }) {
   return (
@@ -260,6 +426,10 @@ function ReportDetail({ reportId }) {
   }, [reportId]);
 
   const back = useCallback(() => go("#/"), []);
+  const replace = useCallback(
+    (report) => setState({ status: "ready", report }),
+    []
+  );
 
   if (state.status === "loading") return <Loading what="리포트" />;
   if (state.status === "failed") {
@@ -282,12 +452,16 @@ function ReportDetail({ reportId }) {
         <IconBack /> 목록으로
       </button>
 
-      <h1 className="doc-title">{report.title}</h1>
+      <TitleEditor report={report} onSaved={replace} />
+
       <div className="doc-meta">
         <span>작성 {day(report.created_at)}</span>
         {report.updated_at ? <span>수정 {day(report.updated_at)}</span> : null}
         <span>참고 논문 {num(papers.length)}건</span>
+        <RefreshButton reportId={report.id} onRefreshed={replace} />
       </div>
+
+      <Keywords words={report.keywords} />
 
       {/* 본문 HTML은 서버가 report_render.md_to_html 로 만든 것이다.
           내보낸 리포트 파일과 같은 코드를 쓰므로 두 결과가 어긋나지 않는다. */}
