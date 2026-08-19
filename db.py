@@ -73,7 +73,7 @@ def initialize() -> None:
         connection.executescript(SCHEMA)
 
 
-def _normalize_openalex_id(value: str) -> str:
+def normalize_openalex_id(value: str) -> str:
     """OpenAlex가 반환하는 전체 URL에서 'W2741809807' 형태만 남긴다."""
 
     return value.strip().rsplit("/", 1)[-1]
@@ -86,7 +86,7 @@ def _to_paper_rows(papers: list[dict[str, Any]]) -> list[tuple[str, str, int | N
     seen: set[str] = set()
 
     for position, paper in enumerate(papers):
-        openalex_id = _normalize_openalex_id(str(paper.get("openalex_id") or ""))
+        openalex_id = normalize_openalex_id(str(paper.get("openalex_id") or ""))
         title = str(paper.get("title") or "").strip()
         if not openalex_id or not title:
             raise ValueError(f"참고문헌 {position + 1}번에 openalex_id와 title이 모두 필요합니다.")

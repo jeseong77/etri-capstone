@@ -8,10 +8,13 @@
 
 AI가 생성한 리포트를 SQLite에 보존하고, 목록 조회·불러오기·수정·버전 복원·삭제를 MCP Tool로 제공한다.
 
+저장된 리포트의 참고문헌과 새로 탐색한 논문 양쪽에 대해, `openalex_id`만으로 비교에 필요한 서지와 초록을 확보한다.
+
 ## Non-goals
 
-- `search_papers_by_title` 확장(초록, 연도 필터, 피인용순 정렬). 이번 범위 밖이며 검색 로직은 수정하지 않는다.
-- 논문 메타데이터의 로컬 캐시. `papers` 테이블을 두지 않는다.
+- 검색 응답에 초록을 싣는 것. 연도 범위 필터와 피인용순 정렬도 범위 밖이다. 후보 선별용 경량 메타데이터(`cited_by_count`, `type`) 추가만 범위에 포함한다.
+- 논문 메타데이터의 로컬 캐시. `papers` 테이블을 두지 않으며 상세 조회는 매번 OpenAlex를 호출한다.
+- 인용 관계(`referenced_works`) 조회.
 - Soft delete 및 휴지통.
 - 리포트 본문 전문 검색(FTS5).
 - 다중 사용자, 인증, 동시 접근 제어.
@@ -43,10 +46,11 @@ AI가 생성한 리포트를 SQLite에 보존하고, 목록 조회·불러오기
 
 ## Tool contracts
 
-`search_papers_by_title`은 기존 그대로 두고 7개를 추가한다.
+`search_papers_by_title`은 입력 시그니처를 유지한 채 반환 항목에 `cited_by_count`와 `type`을 추가하고, `openalex_id`를 저장·조회와 동일한 축약형으로 정규화해 돌려준다. 초록은 반환하지 않는다. 나머지 8개를 추가한다.
 
 | Tool | 입력 | 반환 |
 |---|---|---|
+| `get_papers_by_id` | `openalex_ids` | `papers`(서지+초록), `missing`(조회 실패 식별자) |
 | `save_report` | `title`, `content`, `research_question?`, `papers?`, `tags?`, `format?`, `status?` | `report_id`, `version` |
 | `list_reports` | `status?`, `tag?`, `limit?`, `offset?` | 요약 목록 (본문 제외) |
 | `get_report` | `report_id` | 본문 + 참고문헌 + 태그 전체 |
@@ -59,6 +63,8 @@ AI가 생성한 리포트를 SQLite에 보존하고, 목록 조회·불러오기
 - `update_report`는 부분 수정이다. 전달되지 않은 필드는 변경하지 않는다.
 - `papers`와 `tags`를 전달하면 해당 목록 **전체를 교체**한다. 부분 추가·삭제는 지원하지 않는다.
 - 본문은 컨텍스트를 크게 차지하므로 `list_reports`와 `list_report_revisions`는 본문을 반환하지 않는다.
+- `get_papers_by_id`는 `openalex_id`, `title`, `authors`, `publication_year`, `doi`, `venue`, `type`, `cited_by_count`, `abstract`, `landing_page_url`을 돌려준다. 검색을 거치지 않아도 논문 하나를 완전히 파악할 수 있도록 자족적으로 구성한다.
+- 두 논문 Tool은 같은 빌더를 공유한다. 검색 응답은 경량 서지이고, 상세 조회는 거기에 `venue`와 `abstract`만 더한 것이다. 같은 논문이 Tool에 따라 다른 형식으로 보이지 않아야 LLM이 식별자를 그대로 주고받을 수 있다.
 
 ## Persistence requirements
 
@@ -120,6 +126,9 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 - `title`이나 `content`가 빈 문자열: `error` 반환.
 - `status`·`format`이 허용 값 밖: `CHECK` 위반을 잡아 `error` 반환.
 - 트랜잭션 중 실패: 전량 롤백. 부분 저장 상태를 남기지 않는다.
+- `get_papers_by_id`에서 조회되지 않은 식별자는 에러가 아니라 `missing` 배열에 담는다. 전부 조회되지 않아도 `papers: []`, `missing: [...]`로 정상 반환한다.
+- `venue`, `abstract`, `doi`가 없는 경우 `null`로 채운다. **값이 없는 것과 논문이 없는 것을 구분한다.**
+- `openalex_ids`가 비었거나 상한을 넘으면 `error`를 반환한다. 초과분을 조용히 잘라내지 않는다.
 
 ## Completion criteria
 
@@ -129,6 +138,12 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 4. 태그만 바꾸면 `version`이 오르지 않고 `updated_at`만 갱신된다.
 5. 참고문헌을 바꾼 뒤 v1을 복원하면 본문과 참고문헌이 함께 v1 상태가 되고 `version`은 3이 된다.
 6. 리포트를 삭제하면 해당 `report_papers`·`report_tags`·`report_revisions` 행이 남지 않는다.
+7. 저장된 리포트의 `openalex_id` 목록을 그대로 `get_papers_by_id`에 넘기면 초록을 포함한 상세가 돌아온다.
+8. 존재하지 않는 식별자를 섞어 호출하면 정상 논문은 `papers`에, 없는 식별자는 `missing`에 들어간다.
+9. `source.display_name`이 없고 `raw_source_name`만 있는 논문에서 `venue`가 채워진다.
+10. 초록이 없는 논문에서 `abstract`가 `null`이고 나머지 필드는 정상이다.
+11. `search_papers_by_title` 응답에 `cited_by_count`와 `type`이 포함되고 초록은 포함되지 않는다.
+12. 검색으로 얻은 `openalex_id`를 그대로 `get_papers_by_id`에 넣었을 때 반환된 `openalex_id`가 입력과 문자열까지 일치한다.
 
 ## Constraints
 
@@ -144,10 +159,17 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 - OpenAlex API 키는 `OPENALEX_API_KEY` 환경변수로 읽는다. 저장소 루트에 `.env`가 있으면 Server 기동 시 표준 라이브러리 로더가 읽어 채우며, 실행 환경이 이미 넘긴 값이 우선한다. dotenv 의존성은 추가하지 않는다. `.env`는 `.gitignore`에 포함되어 커밋되지 않는다.
 - 타임스탬프는 SQLite `CURRENT_TIMESTAMP`가 만드는 UTC 문자열을 그대로 쓴다.
 - 단일 프로세스·단일 클라이언트 전제이므로 WAL 모드를 켜지 않는다.
+- 한 번에 조회할 식별자 상한은 50개다. 초과하면 잘라내지 않고 `error`를 반환한다.
+- `venue`는 `primary_location.source.display_name` → `primary_location.raw_source_name` → `null` 순으로 폴백한다. 측정 결과 이 폴백이 회수율을 5건 중 3건에서 4건으로 올린다.
+- 초록 복원은 OpenAlex 응답을 다루므로 `server.py`에 둔다. 저장 스키마는 바뀌지 않는다.
+- `openalex_id` 정규화 규칙은 `db.normalize_openalex_id` 하나를 검색·상세 조회·저장이 모두 공유한다.
 
 ## Open risks
 
 - `mcp==2.0.0` 설치와 `MCPServer` API 동작은 확인했다. 다만 실제 MCP Host를 붙여 LLM이 Tool을 선택·호출하는 종단 흐름은 아직 검증되지 않았다. Tool 설명의 변별력과 `papers` 인자 스키마의 실사용 적합성이 여기서 처음 드러난다.
-- 초록을 검색·저장 어느 쪽에서도 확보하지 않으므로, README의 "연구 목적에 따른 데이터 비교"는 제목·저자·연도 수준으로 제한된다.
+- `abstract_inverted_index`는 단어와 위치만 담고 있어 복원 결과가 원문과 구두점·공백에서 어긋날 수 있다. 의미 파악에는 지장이 없지만 원문 그대로 인용하기에는 부적합하다.
+- OpenAlex가 초록을 제공하지 않는 논문이 있다. 측정 표본에서는 25건 중 3건이었다. 이 경우 비교 근거는 서지 수준에 머문다.
+- 리포트를 열 때마다 상세 조회는 네트워크를 탄다. 오프라인이거나 OpenAlex 장애 시 `cited_title`·`cited_year` 수준으로만 참고문헌을 볼 수 있다.
+- 상세 조회 Tool이 있어도 LLM이 호출하지 않고 검색 결과만으로 리포트를 쓸 수 있다. 실제 호출 여부는 Host 연결 검증에서 확인해야 한다.
 - OpenAlex가 중복 work를 병합하면 저장된 `openalex_id`가 무효해질 수 있다. 다만 `cited_title`과 `cited_year`가 남아 있어 참고문헌 표시 자체는 깨지지 않는다.
 - `format`과 `status`의 `CHECK` 값 집합을 나중에 바꾸려면 SQLite 특성상 테이블 재생성이 필요하다.

@@ -18,6 +18,12 @@ DEFAULT_RESULT_LIMIT = 5
 MAX_RESULT_LIMIT = 10
 DEFAULT_REPORT_LIST_LIMIT = 20
 MAX_REPORT_LIST_LIMIT = 100
+MAX_PAPER_DETAIL_IDS = 50
+
+SEARCH_SELECT = (
+    "id,display_name,publication_year,doi,authorships,primary_location,cited_by_count,type"
+)
+DETAIL_SELECT = f"{SEARCH_SELECT},abstract_inverted_index"
 
 server = MCPServer(
     name="openalex-paper-search",
@@ -55,14 +61,9 @@ def _author_names(authorships: list[dict[str, Any]]) -> list[str]:
     return names
 
 
-def _search_openalex(title: str, limit: int) -> dict[str, Any]:
-    params = {
-        "search": title,
-        "per_page": limit,
-        "select": (
-            "id,display_name,publication_year,doi,authorships,primary_location"
-        ),
-    }
+def _request_openalex(params: dict[str, Any]) -> dict[str, Any]:
+    """OpenAlex에 요청하고 JSON을 반환한다. 통신 실패는 호출부가 처리한다."""
+
     api_key = os.getenv("OPENALEX_API_KEY")
     if api_key:
         params["api_key"] = api_key
@@ -72,36 +73,82 @@ def _search_openalex(title: str, limit: int) -> dict[str, Any]:
         headers={"User-Agent": "etri-capstone/1.0"},
     )
 
+    with urlopen(request, timeout=20) as response:
+        return json.load(response)
+
+
+def _openalex_error_message(error: URLError) -> str:
+    if isinstance(error, HTTPError):
+        return f"OpenAlex가 HTTP {error.code} 응답을 반환했습니다."
+    return f"OpenAlex에 연결하지 못했습니다: {error.reason}"
+
+
+def _venue_name(primary_location: dict[str, Any]) -> str | None:
+    """게재지 이름을 찾는다. source가 비어 있는 논문이 흔해 raw_source_name으로 폴백한다."""
+
+    source = primary_location.get("source") or {}
+    return source.get("display_name") or primary_location.get("raw_source_name") or None
+
+
+def _restore_abstract(inverted_index: dict[str, list[int]] | None) -> str | None:
+    """OpenAlex의 역색인을 평문으로 되돌린다.
+
+    단어와 위치만 담겨 있어 구두점과 공백이 원문과 어긋날 수 있다.
+    의미 파악에는 충분하지만 원문 그대로 인용하기에는 적합하지 않다.
+    """
+
+    if not inverted_index:
+        return None
+
+    words_at: list[tuple[int, str]] = []
+    for word, positions in inverted_index.items():
+        for position in positions:
+            words_at.append((position, word))
+
+    words_at.sort()
+    return " ".join(word for _, word in words_at)
+
+
+def _work_summary(work: dict[str, Any]) -> dict[str, Any]:
+    """검색 결과로 돌려줄 경량 서지. 초록 없이 후보를 선별할 수 있을 만큼만 담는다."""
+
+    primary_location = work.get("primary_location") or {}
+    return {
+        "openalex_id": db.normalize_openalex_id(str(work.get("id") or "")),
+        "title": work.get("display_name"),
+        "authors": _author_names(work.get("authorships") or []),
+        "publication_year": work.get("publication_year"),
+        "doi": work.get("doi"),
+        "type": work.get("type"),
+        "cited_by_count": work.get("cited_by_count"),
+        "landing_page_url": primary_location.get("landing_page_url"),
+    }
+
+
+def _work_detail(work: dict[str, Any]) -> dict[str, Any]:
+    """비교에 쓸 수 있는 자족적인 서지. 경량 서지에 게재지와 초록을 더한다."""
+
+    primary_location = work.get("primary_location") or {}
+    return {
+        **_work_summary(work),
+        "venue": _venue_name(primary_location),
+        "abstract": _restore_abstract(work.get("abstract_inverted_index")),
+    }
+
+
+def _search_openalex(title: str, limit: int) -> dict[str, Any]:
     try:
-        with urlopen(request, timeout=20) as response:
-            payload = json.load(response)
-    except HTTPError as error:
-        return {
-            "query": title,
-            "error": f"OpenAlex가 HTTP {error.code} 응답을 반환했습니다.",
-            "papers": [],
-        }
+        payload = _request_openalex(
+            {"search": title, "per_page": limit, "select": SEARCH_SELECT}
+        )
     except URLError as error:
         return {
             "query": title,
-            "error": f"OpenAlex에 연결하지 못했습니다: {error.reason}",
+            "error": _openalex_error_message(error),
             "papers": [],
         }
 
-    papers: list[dict[str, Any]] = []
-    for work in payload.get("results", []):
-        primary_location = work.get("primary_location") or {}
-        papers.append(
-            {
-                "openalex_id": work.get("id"),
-                "title": work.get("display_name"),
-                "publication_year": work.get("publication_year"),
-                "authors": _author_names(work.get("authorships") or []),
-                "doi": work.get("doi"),
-                "landing_page_url": primary_location.get("landing_page_url"),
-            }
-        )
-
+    papers = [_work_summary(work) for work in payload.get("results", [])]
     return {
         "query": title,
         "count": len(papers),
@@ -131,6 +178,51 @@ def search_papers_by_title(
 
     safe_limit = max(1, min(limit, MAX_RESULT_LIMIT))
     return _search_openalex(normalized_title, safe_limit)
+
+
+@server.tool(structured_output=True)
+def get_papers_by_id(openalex_ids: list[str]) -> dict[str, Any]:
+    """OpenAlex 식별자로 논문의 서지와 초록을 조회한다.
+
+    저장된 리포트의 참고문헌을 다시 비교하거나, 검색으로 찾은 논문을 깊이 볼 때 쓴다.
+    조회되지 않은 식별자는 에러가 아니라 missing에 담아 돌려주므로,
+    돌아온 목록이 요청한 전부인지 반드시 missing으로 확인한다.
+
+    Args:
+        openalex_ids: 조회할 논문의 OpenAlex 식별자 목록.
+            'W2741809807' 형태와 전체 URL을 모두 받는다. 한 번에 50편까지 조회한다.
+    """
+
+    normalized = list(
+        dict.fromkeys(db.normalize_openalex_id(value) for value in openalex_ids if value.strip())
+    )
+    if not normalized:
+        return _error("조회할 openalex_id를 입력해 주세요.")
+    if len(normalized) > MAX_PAPER_DETAIL_IDS:
+        return _error(
+            f"한 번에 조회할 수 있는 논문은 {MAX_PAPER_DETAIL_IDS}편까지입니다."
+            f" {len(normalized)}편이 요청되었습니다."
+        )
+
+    try:
+        payload = _request_openalex(
+            {
+                "filter": "openalex_id:" + "|".join(normalized),
+                "per_page": len(normalized),
+                "select": DETAIL_SELECT,
+            }
+        )
+    except URLError as error:
+        return _error(_openalex_error_message(error))
+
+    papers = [_work_detail(work) for work in payload.get("results", [])]
+    found = {paper["openalex_id"] for paper in papers}
+
+    return {
+        "count": len(papers),
+        "papers": papers,
+        "missing": [openalex_id for openalex_id in normalized if openalex_id not in found],
+    }
 
 
 def _error(message: str) -> dict[str, Any]:
