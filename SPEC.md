@@ -1,11 +1,19 @@
 # OpenAlex 연구 지원 MCP Server 명세
 
+> 이 명세는 `.claude/skills/interview` 절차로 정리했다. 설계 선택은 요청자가 하고,
+> 문서화와 사실 확인(API 상한, 필드 채워짐 비율, 429 패턴 실측)은 대화 중에 수행했다.
+
 ## Context
 
 `etri-capstone`은 OpenAlex를 사용하는 연구 지원 MCP Server 실습이다. 현재 저장소에는
 참고 구현으로 `search_papers_by_title` Tool 하나(142줄)만 있고, 분석·비교·리포트·저장
 기능은 전부 미구현이며 영속화 코드는 존재하지 않는다. 서버는 `stdio`로 MCP Host와
 통신하고 의존성은 `mcp==2.0.0` 하나다. `sqlite3`는 표준 라이브러리로 이미 사용 가능하다.
+
+## Intended user
+
+논문을 직접 읽고 리포트를 쓰는 연구자 한 명이 자기 워크스테이션에서 쓴다. 여러 사람이
+같은 DB를 동시에 쓰는 상황은 고려하지 않는다.
 
 ## Goal
 
@@ -15,7 +23,9 @@
 
 ## Non-goals
 
-- 리포트 문장 자동 생성. 서버는 LLM API를 호출하지 않는다.
+- 리포트 본문 전체를 서버가 대신 쓰는 것. 리포트 서술은 LLM이 맡는다.
+- 서버가 자체 LLM API 키를 갖는 것. 문장 생성이 필요하면 MCP sampling으로 Host의
+  LLM에 요청한다. 서버는 어떤 모델 제공자와도 직접 계약하지 않는다.
 - 리포트 이력 보존. 수정하면 이전 내용은 남지 않고 덮어쓴다.
 - 논문 전문(PDF, full text) 확보.
 - OpenAlex 외 데이터 소스.
@@ -57,18 +67,31 @@
 - **FR7** 서버 이름과 description은 실제 제공 기능을 반영한다. 현재 값
   `openalex-paper-search` / "논문명을 검색해 OpenAlex의 논문 정보를 반환합니다."는
   제목 검색만 설명하므로 검색·비교·보존을 포괄하도록 갱신한다. LLM이 서버를 식별하는
-  첫 정보이기 때문이다.
+  첫 정보이기 때문이다. 새 값은 `openalex-research`와 "OpenAlex 논문 검색·비교와
+  리포트 보존을 제공합니다"로 한다.
 - **FR8** 저장된 리포트는 나중에 본문과 제목을 고칠 수 있고, 참고 논문을 더하거나
   뺄 수 있다. 새 논문이 계속 나오므로 리포트는 한 번 쓰고 끝나는 것이 아니다.
 - **FR9** 저장된 논문 지표는 다시 받아올 수 있다. `cited_by_count`와 `fwci`는 시간이
   지나면 값이 변한다.
+- **FR11** 논문마다 대표 주제와 contribution을 한두 문장으로 정리해 보존한다. 서버는
+  초록을 재료로 삼아 Host의 LLM에 요약을 요청하고, 받은 문장을 저장한다. 지표만으로는
+  "이 논문이 무엇을 했는가"를 알 수 없기 때문이다.
+- **FR12** 논문 사이의 비교 서술을 보존한다. 비교는 리포트와 독립된 개체로 남아 여러
+  리포트를 쓸 때 다시 불러 쓸 수 있다. 리포트와 외래키로 묶지는 않는다. 묶으면
+  삭제 규칙이 한 겹 더 늘어나고, 지금 필요한 것은 재사용뿐이다.
 - **FR10** 리포트를 사람이 바로 볼 수 있는 파일로 내보낸다. md와 html을 지원한다.
   html은 외부 리소스를 참조하지 않는 자체 완결 파일이어야 한다. 인터넷 없이 열리고,
   Host가 그 파일을 읽어 렌더링하거나 Artifact로 발행할 수 있어야 하기 때문이다.
 
 ## Tool contracts
 
-Tool은 모두 17개다. 검색 2개, 비교 1개, 논문 보존 6개, 리포트 보존 7개, 내보내기 1개.
+Tool은 모두 24개다. 검색 2개, 초록 1개, 비교 계산 1개, 논문 보존 8개, 비교 보존 5개,
+리포트 보존 7개.
+
+> Tool이 24개까지 늘었다. 요구사항을 다 담으면 이 규모가 되지만, 한 번에 다 만들 필요는
+> 없다. 구현은 `SQLite 계층 → 논문 보존 → 리포트 보존 → 비교 계산 → 주제 검색 →
+> 요약과 비교 보존 → 내보내기` 순으로 나누고, 앞의 다섯 단계까지가 README 흐름을
+> 완주하는 최소 집합이다.
 
 ### 검색
 
@@ -84,7 +107,21 @@ Tool은 모두 17개다. 검색 2개, 비교 1개, 논문 보존 6개, 리포트
 `papers[]` 항목: `openalex_id`, `title`, `publication_year`, `authors[]`, `doi`,
 `landing_page_url`
 
-### 비교
+### 초록
+
+| Tool | 입력 | 반환 |
+|---|---|---|
+| `get_paper_abstract` | `openalex_id: str` | `{openalex_id, title, abstract}` |
+
+OpenAlex는 초록을 `abstract_inverted_index`라는 `{단어: [위치, ...]}` 형태로 준다.
+위치 순서로 단어를 늘어놓으면 원문이 복원된다. 초록이 없는 논문도 있어 실측에서
+3건 중 2건만 채워졌다. 없으면 `abstract`를 `null`로 준다.
+
+초록을 검색 결과에 always 넣지 않는 이유는 길이다. 한 건이 1,000자를 넘어서 10건을
+받으면 만 자가 넘고, 검색만 하려는 경우에도 LLM 문맥을 소모한다. 필요할 때만 한 건씩
+받는다. 단건 조회 경로(`/works/W...`)를 쓰므로 검색용 429 제한에 걸리지 않는다.
+
+### 비교 계산
 
     compare_papers(openalex_ids: list[str]) -> {rows: [...], not_found: [...]}
 
@@ -107,9 +144,41 @@ Tool은 모두 17개다. 검색 2개, 비교 1개, 논문 보존 6개, 리포트
 | `save_paper` | `openalex_id: str` | OpenAlex 재조회 후 저장. 이미 있으면 갱신하고 같은 `paper_id` 반환 |
 | `list_papers` | 없음 | 저장된 논문 목록. `paper_id`, 제목, 연도, 인용수, 연결된 리포트 수 |
 | `get_paper` | `paper_id: int` | 저장된 전체 필드 + 이 논문을 참조하는 리포트 목록 |
-| `delete_paper` | `paper_id: int` | 연결된 리포트가 없을 때만 삭제 |
+| `delete_paper` | `paper_id: int` | 연결된 리포트나 비교가 없을 때만 삭제 |
 | `refresh_paper` | `paper_id: int` | OpenAlex를 다시 조회해 지표와 `fetched_at`을 갱신 |
 | `refresh_all_papers` | 없음 | 저장된 논문 전체를 갱신. 100건씩 나눠 batch 조회 |
+| `summarize_paper` | `paper_id: int` | 초록을 재료로 Host LLM에 요약을 요청해 대표 주제와 contribution을 저장 |
+| `annotate_paper` | `paper_id: int`, `main_topic: str`, `contribution: str` | 주제와 contribution을 직접 받아 저장. 수정과 폴백 경로 |
+
+### 요약이 만들어지는 방식
+
+`summarize_paper`는 세 단계로 동작한다.
+
+1. 저장된 초록을 꺼낸다. 없으면 `get_paper_abstract`와 같은 방법으로 받아 저장한다.
+2. `check_client_capability`로 Host가 sampling을 지원하는지 확인한다. 지원하면
+   `ServerSession.create_message`로 요약을 요청하고 받은 문장을 저장한다.
+3. 지원하지 않으면 저장하지 않고 초록과 안내를 돌려준다. 그 안내를 읽은 LLM이
+   `annotate_paper`로 넣으면 결과는 같아진다.
+
+요청하는 것은 두 가지다. **대표 주제** 한 문장과 **contribution** 한두 문장. 길이를
+제한해야 표와 리포트에 넣을 수 있다.
+
+초록이 아예 없는 논문은 요약하지 않고 그 사실을 알린다. 없는 내용을 추측해 채우면
+"근거와 출처"라는 목표와 어긋난다.
+
+### 비교 보존
+
+| Tool | 입력 | 동작 |
+|---|---|---|
+| `summarize_comparison` | `paper_ids: list[int]` | 지표 표와 각 논문의 주제·contribution을 재료로 Host LLM에 비교 서술을 요청해 저장 |
+| `save_comparison` | `title: str`, `narrative: str`, `paper_ids: list[int]` | 비교 서술을 직접 받아 저장. 수정과 폴백 경로 |
+| `list_comparisons` | 없음 | `comparison_id`, 제목, 생성 시각, 논문 수 |
+| `get_comparison` | `comparison_id: int` | 서술 + 비교에 쓰인 논문 목록 |
+| `delete_comparison` | `comparison_id: int` | 비교와 연결만 삭제. 논문은 남는다 |
+
+비교는 논문 2건 이상이어야 만들 수 있다. 1건은 비교가 아니다.
+`summarize_comparison`도 Host가 sampling을 지원하지 않으면 재료만 돌려주고,
+LLM이 `save_comparison`으로 넣는다.
 
 ### 리포트 보존
 
@@ -141,10 +210,11 @@ LLM이 `save_paper`를 먼저 부르지 않아도 흐름이 끊기지 않게 하
 
 html 골격은 `templates/report.html` 파일로 저장소에 둔다. 서버는 이 파일을 읽어
 치환 토큰만 값으로 바꾼다. 서식을 코드 문자열 안에 섞어 넣으면 디자인을 고칠 때마다
-파이썬 코드를 건드려야 하기 때문이다. 치환 토큰은 다음 10개다.
+파이썬 코드를 건드려야 하기 때문이다. 치환 토큰은 다음 11개다.
 
 `{{TITLE}}` `{{CREATED_AT}}` `{{UPDATED_AT_BLOCK}}` `{{PAPER_COUNT}}` `{{BODY_HTML}}`
-`{{CHART_SVG}}` `{{CHART_CAPTION}}` `{{TABLE_CAPTION}}` `{{PAPER_ROWS}}` `{{GENERATED_AT}}`
+`{{CHART_SVG}}` `{{CHART_CAPTION}}` `{{TABLE_CAPTION}}` `{{PAPER_ROWS}}`
+`{{PAPER_NOTES}}` `{{GENERATED_AT}}`
 
 값을 채운 뒤 `{{`가 남아 있으면 채우지 못한 토큰이 있다는 뜻이므로 오류로 처리한다.
 
@@ -162,6 +232,8 @@ html 골격은 `templates/report.html` 파일로 저장소에 둔다. 서버는 
 - 차트는 단일 계열이므로 범례를 넣지 않는다. 막대 끝에 값을 직접 적고, 막대 두께는
   24px 이하, 데이터 끝만 4px 둥글게 하고 기준선 쪽은 각지게 둔다. 격자선은 실선
   hairline으로 배경보다 한 단계만 진하게 한다. 글자에는 계열 색을 쓰지 않는다.
+- 논문별 대표 주제와 contribution을 표 아래 별도 절로 넣는다. 표에 열을 더하면 8열이
+  넘어가 좁은 화면에서 읽기 어렵다. 아직 요약하지 않은 논문은 비어 있음을 밝힌다.
 - 각 막대에 `<title>`을 넣어 브라우저 기본 도움말로 전체 제목과 인용수를 보여준다.
   스크립트가 필요 없고 인쇄에도 영향이 없다.
 
@@ -206,6 +278,10 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
       is_oa                  INTEGER,
       topics                 TEXT,      -- JSON 배열
       referenced_works_count INTEGER,
+      abstract               TEXT,      -- abstract_inverted_index를 복원한 원문
+      main_topic             TEXT,      -- LLM이 쓴 대표 주제 한 문장
+      contribution           TEXT,      -- LLM이 쓴 contribution 한두 문장
+      annotated_at           TEXT,      -- 주제와 contribution을 채운 시각
       fetched_at             TEXT NOT NULL
     )
 
@@ -215,6 +291,19 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
       body_markdown TEXT NOT NULL,
       created_at    TEXT NOT NULL,
       updated_at    TEXT
+    )
+
+    comparisons (
+      id         INTEGER PRIMARY KEY,
+      title      TEXT NOT NULL,
+      narrative  TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+
+    comparison_papers (
+      comparison_id INTEGER NOT NULL REFERENCES comparisons(id) ON DELETE CASCADE,
+      paper_id      INTEGER NOT NULL REFERENCES papers(id),
+      PRIMARY KEY (comparison_id, paper_id)
     )
 
     report_papers (
@@ -230,16 +319,30 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
   `research.db`다. `.gitignore`가 이미 `*.db`를 제외한다.
 - `updated_at`은 저장 시점에는 비어 있고 `update_report`로 고칠 때 채운다. 리포트를
   마지막으로 손본 시점을 알아야 갱신 여부를 판단할 수 있다.
-- `refresh_paper`는 `papers` 행을 덮어쓰고 `fetched_at`을 새로 쓴다. 이전 수치는
-  남기지 않는다.
+- `refresh_paper`는 OpenAlex에서 온 값만 덮어쓰고 `fetched_at`을 새로 쓴다. 이전
+  수치는 남기지 않는다.
+- **갱신은 `main_topic`, `contribution`, `annotated_at`을 건드리지 않는다.** 이 세 값은
+  OpenAlex가 아니라 LLM이 쓴 것이므로, 지표를 다시 받아올 때 함께 지워지면 사람이 쓴
+  해석이 사라진다. `abstract`는 비어 있을 때만 채운다.
 - OpenAlex `openalex_id` OR 필터는 값 100개까지 받는다. 실측에서 100개는 200,
-  150개는 400과 함께 "Decrease values to 100 or below" 안내가 왔다. 따라서
-  `refresh_all_papers`는 100건씩 나눠 호출한다.
+  150개는 400과 함께 "Decrease values to 100 or below" 안내가 왔다. 따라서 id를
+  묶어 조회하는 모든 경로는 100건씩 나눈다. `refresh_all_papers`,
+  `save_report`, `add_report_papers`가 해당된다.
 - 내보낸 파일은 `OPENALEX_EXPORT_DIR`이 지정한 디렉토리에 쓰고 기본값은 저장소
   루트의 `exports/`다. 파일명은 `report-<id>-<제목 slug>.<확장자>` 형태로 만든다.
   같은 리포트를 다시 내보내면 덮어쓴다.
 - `exports/`는 생성물이므로 `.gitignore`에 추가한다.
-- 스키마는 서버 시작 시 `CREATE TABLE IF NOT EXISTS`로 만든다.
+- 스키마는 서버 시작 시 `CREATE TABLE IF NOT EXISTS`로 만든다. 마이그레이션은 하지
+  않는다. 스키마를 바꾸면 DB 파일을 지우고 다시 만든다.
+- 목록 Tool은 최신순으로 돌려준다. 리포트와 비교는 `created_at` 내림차순, 논문은
+  `fetched_at` 내림차순이다.
+- 목록 Tool은 전체를 돌려주되 200건을 넘으면 앞의 200건만 주고 전체 건수를 함께
+  알린다. 실습 규모에서 페이징까지 만들 이유는 없다.
+- 리포트 제목이 겹쳐도 막지 않는다. 같은 주제를 여러 번 쓰는 일이 자연스럽고 구분은
+  `report_id`로 한다.
+- `topics`는 OpenAlex가 주는 순서대로 상위 3개만 저장한다.
+- `save_paper`는 `paper_id`와 저장된 전체 필드를 함께 돌려준다. 호출한 쪽이 무엇이
+  저장됐는지 다시 조회하지 않아도 되게 한다.
 
 ## Error behavior
 
@@ -262,6 +365,11 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
 | `compare_papers`에 id 100개 초과 | 거부하고 100개 이하로 나눠 달라고 안내 |
 | `export_report`에 `md`/`html` 아닌 `format` | 지원하는 형식을 알려주고 거부 |
 | 내보내기 디렉토리를 만들 수 없음 | 경로와 함께 실패 이유를 안내 |
+| Host가 sampling 미지원 | 저장하지 않고 재료와 안내를 반환. `annotate_paper` 또는 `save_comparison`을 쓰라고 알림 |
+| 초록이 없는 논문에 `summarize_paper` | 요약하지 않고 초록이 없다고 안내. 추측으로 채우지 않는다 |
+| `annotate_paper`에 빈 문자열 | 거부하고 두 값 모두 필요하다고 안내 |
+| `summarize_comparison`·`save_comparison`에 논문 2건 미만 | 거부. 1건은 비교가 아니다 |
+| 연결된 비교가 있는 논문 삭제 | 거부하고 참조 중인 비교 목록 반환 |
 | 네트워크 장애 | 연결 실패 안내 (구현됨) |
 
 ## Completion criteria
@@ -285,15 +393,31 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
     막대 그래프가 정상 표시된다.
 16. 그 html을 브라우저에서 인쇄해 A4 PDF로 저장할 수 있다.
 17. `export_report`로 만든 md를 그대로 열면 참고 논문 출처 절이 붙어 있다.
+18. `get_paper_abstract`가 초록이 있는 논문에서 사람이 읽을 수 있는 문장을 반환한다.
+19. `summarize_paper` 뒤 `get_paper`가 `main_topic`과 `contribution`을 반환한다.
+20. 그 논문에 `refresh_paper`를 호출한 뒤에도 `main_topic`과 `contribution`이 그대로
+    남아 있고 `cited_by_count`만 갱신된다.
+21. sampling을 지원하지 않는 Host에서 `summarize_paper`가 오류 없이 초록과 안내를
+    반환하고, `annotate_paper`로 같은 결과에 도달한다.
+22. `summarize_comparison` 뒤 `list_comparisons`에 항목이 보이고 `get_comparison`이
+    서술과 논문 목록을 함께 반환한다.
+23. 논문 1건으로 `summarize_comparison`을 호출하면 거부된다.
+24. 내보낸 html에 각 논문의 대표 주제와 contribution이 표시된다.
 
 ## Constraints
 
 - Python 3.10 이상. 현재 환경은 3.12.10.
 - 의존성은 `mcp==2.0.0` 외에 추가하지 않는다. `urllib`, `sqlite3`, `json` 등 표준
   라이브러리만 쓴다.
-- 서버는 LLM API를 호출하지 않고 API 키를 요구하지 않는다.
+- 서버는 자체 LLM API 키를 요구하지 않는다. 문장 생성은 MCP sampling으로 Host의
+  LLM에 요청한다. `mcp==2.0.0`의 `ServerSession.create_message`가 이를 제공하고,
+  `check_client_capability`로 Host 지원 여부를 미리 확인할 수 있다.
 - `OPENALEX_API_KEY`가 환경에 있으면 요청에 붙인다. 기존 동작을 유지한다.
 - transport는 `stdio`.
+- 파일을 읽고 쓸 때 인코딩을 항상 `utf-8`로 명시한다. Windows의 파이썬 기본 인코딩은
+  `cp949`여서 생략하면 한글이 깨지거나 예외가 난다. DB 연결도 텍스트를 UTF-8로 다룬다.
+- 시각은 ISO 8601에 오프셋을 붙여 문자열로 저장한다. 예: `2026-08-19T10:35:00+09:00`.
+  오프셋이 없으면 나중에 어느 시간대 기준인지 알 수 없다.
 - 내보낸 html은 자체 완결이어야 한다. 외부 CSS, 스크립트, 웹폰트, 원격 이미지를
   참조하지 않는다.
 - 차트는 인라인 SVG로 직접 만든다. 차트 라이브러리를 추가하지 않는다.
@@ -337,6 +461,15 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
 9. **PDF는 사람 손을 거친다** — 서버가 PDF를 만들지 않으므로 브라우저에서 인쇄를
    눌러야 한다. 자동화된 흐름에서는 PDF가 자동으로 생기지 않는다. 필요해지면
    Edge나 Chrome을 headless로 호출하는 방법이 있고 이 환경에서 동작을 확인했다.
-10. **`limit` 상한이 스키마에 없다** — `MAX_RESULT_LIMIT = 10`은 docstring 문장에만
+10. **sampling은 Host에 달려 있다** — Host가 지원하지 않으면 `summarize_paper`와
+    `summarize_comparison`이 자동으로 동작하지 않고 폴백 경로로 떨어진다. 결과는
+    같지만 호출 횟수가 늘고, LLM이 안내를 무시하면 주제와 contribution이 비어 남는다.
+11. **요약 품질을 서버가 검증하지 못한다** — 받은 문장이 초록과 맞는지 확인할 방법이
+    없다. 초록이 없을 때 요약을 거부하는 것이 유일한 방어선이다.
+12. **배치 조회는 검색 경로다** — `filter=openalex_id:`는 검색으로 취급되어 429에
+    걸린다. 실측에서 배치가 전부 막힌 동안 단건 조회(`/works/W...`)는 3/3 성공했다.
+    `refresh_all_papers`가 429로 실패하면 몇 건까지 갱신했는지 알리고 멈춘다. 단건
+    조회를 반복하는 방법도 있지만 논문 수만큼 요청이 늘어난다.
+13. **`limit` 상한이 스키마에 없다** — `MAX_RESULT_LIMIT = 10`은 docstring 문장에만
    있고 JSON 스키마에는 없다. LLM이 `limit=50`을 보내도 코드가 10으로 줄이므로
    동작은 안전하지만, LLM은 상한을 모른 채 호출한다.

@@ -108,6 +108,14 @@ td.nowrap, th.nowrap { white-space: nowrap; }
 th[scope="row"] { min-width: 190px; }
 tbody tr:last-child th, tbody tr:last-child td { border-bottom: none; }
 
+/* ---------- 논문별 주제와 기여 ---------- */
+.paper-notes { margin: 0; }
+.paper-notes dt { margin: 18px 0 4px; font-weight: 600; }
+.paper-notes dd { margin: 0 0 4px; }
+.paper-notes .topic { color: var(--text-secondary); font-size: 13px; }
+.paper-notes .missing { color: var(--text-muted); font-style: italic; }
+@media print { .paper-notes dt, .paper-notes dd { break-inside: avoid; } }
+
 /* ---------- 꼬리말 ---------- */
 .report-footer {
   margin-top: 40px; padding-top: 16px;
@@ -182,6 +190,13 @@ tbody tr:last-child th, tbody tr:last-child td { border-bottom: none; }
       </tbody>
     </table>
   </div>
+</section>
+
+<section>
+  <h2 class="section-title">논문별 대표 주제와 기여</h2>
+  <dl class="paper-notes">
+{{PAPER_NOTES}}
+  </dl>
 </section>
 
 <footer class="report-footer">
