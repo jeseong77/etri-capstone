@@ -101,11 +101,14 @@ claude mcp list
 ```text
 search_papers_by_title    논문명으로 검색, 후보 목록 반환
 get_papers_by_id          식별자로 서지와 초록 조회
+get_paper_fulltext        OA 논문의 전문을 절 단위로 조회
 ```
 
 `search_papers_by_title`은 제목·저자·연도에 더해 피인용수와 유형(`article`, `preprint`, `conference-paper`)을 반환한다. 초록은 담지 않아 응답이 가볍다.
 
 두 Tool은 논문 식별자를 `W2741809807` 형태로 통일해 반환한다. 검색으로 얻은 식별자를 그대로 상세 조회나 리포트 저장에 넘길 수 있다.
+
+`get_paper_fulltext`는 OA로 공개된 논문의 전문을 읽는다. `section`을 생략하면 절 목록만, 지정하면 그 절의 본문만 돌려준다. 전문은 초록의 수십 배 분량이라 필요한 절만 골라 읽는 구조다. arXiv 논문은 ar5iv의 구조를 그대로 쓰고(`outline_source: structured`), 그 외 PDF는 절 제목을 추정하므로(`heuristic`) 경계가 어긋날 수 있다. 취득할 수 없으면 에러가 아니라 `available: false`와 사유를 돌려준다. 전문은 저장하지 않는다.
 
 `get_papers_by_id`는 초록까지 포함한 서지를 돌려준다. 저장된 리포트의 참고문헌을 다시 비교할 때도 같은 Tool을 쓴다. 조회되지 않은 식별자는 에러가 아니라 `missing`에 담기므로, 돌아온 목록이 요청한 전부인지 확인할 수 있다. 한 번에 50편까지 조회한다.
 

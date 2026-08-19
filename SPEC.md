@@ -10,11 +10,16 @@ AI가 생성한 리포트를 SQLite에 보존하고, 목록 조회·불러오기
 
 저장된 리포트의 참고문헌과 새로 탐색한 논문 양쪽에 대해, `openalex_id`만으로 비교에 필요한 서지와 초록을 확보한다.
 
+OA로 공개된 논문에 한해 전문을 절 단위로 조회할 수 있게 한다. 전문은 저장하지 않는다.
+
 ## Non-goals
 
 - 검색 응답에 초록을 싣는 것. 연도 범위 필터와 피인용순 정렬도 범위 밖이다. 후보 선별용 경량 메타데이터(`cited_by_count`, `type`) 추가만 범위에 포함한다.
 - 논문 메타데이터의 로컬 캐시. `papers` 테이블을 두지 않으며 상세 조회는 매번 OpenAlex를 호출한다.
 - 인용 관계(`referenced_works`) 조회.
+- 전문의 로컬 저장. 조회 시점에만 반환하며 SQLite 스키마는 바꾸지 않는다.
+- OA가 아닌 논문의 전문 취득. 페이월 우회는 하지 않는다.
+- 표·수식·그림의 구조 복원과 참고문헌 목록 파싱.
 - Soft delete 및 휴지통.
 - 리포트 본문 전문 검색(FTS5).
 - 다중 사용자, 인증, 동시 접근 제어.
@@ -50,7 +55,8 @@ AI가 생성한 리포트를 SQLite에 보존하고, 목록 조회·불러오기
 
 | Tool | 입력 | 반환 |
 |---|---|---|
-| `get_papers_by_id` | `openalex_ids` | `papers`(서지+초록), `missing`(조회 실패 식별자) |
+| `get_papers_by_id` | `openalex_ids` | `papers`(서지+초록+OA 판별), `missing`(조회 실패 식별자) |
+| `get_paper_fulltext` | `openalex_id`, `section?` | 절 목록 또는 해당 절 본문, 취득 불가 시 `available:false`+`reason` |
 | `save_report` | `title`, `content`, `research_question?`, `papers?`, `tags?`, `format?`, `status?` | `report_id`, `version` |
 | `list_reports` | `status?`, `tag?`, `limit?`, `offset?` | 요약 목록 (본문 제외) |
 | `get_report` | `report_id` | 본문 + 참고문헌 + 태그 전체 |
@@ -147,12 +153,19 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 11. 초록이 없는 논문에서 `abstract`가 `null`이고 나머지 필드는 정상이다.
 12. `search_papers_by_title` 응답에 `cited_by_count`와 `type`이 포함되고 초록은 포함되지 않는다.
 13. 검색으로 얻은 `openalex_id`를 그대로 `get_papers_by_id`에 넣었을 때 반환된 `openalex_id`가 입력과 문자열까지 일치한다.
+14. arXiv 논문에서 절 목록이 원문 제목으로 반환되고 `outline_source`가 `structured`다.
+15. 비arXiv PDF에서 절 목록이 반환되고 `outline_source`가 `heuristic`이다.
+16. 같은 논문의 절을 연이어 조회할 때 재다운로드가 발생하지 않는다.
+17. `oa_status`가 `closed`인 논문에서 `available:false`, `reason:not_open_access`가 반환된다.
+18. `get_papers_by_id`의 `has_fulltext`가 실제 전문 취득 가능 여부와 일치한다.
+19. 전문 기능 추가 후에도 SQLite 테이블과 컬럼이 달라지지 않는다.
 
 ## Constraints
 
 - Python 3.10 이상, `mcp==2.0.0`, `stdio` 전송.
-- 영속성은 표준 라이브러리 `sqlite3`만 사용한다. `requirements.txt`에 의존성을 추가하지 않는다.
-- `db.py`가 스키마·커넥션·CRUD·트랜잭션을 전담하고, `server.py`는 Tool 정의와 OpenAlex 호출만 유지한다.
+- 영속성은 표준 라이브러리 `sqlite3`만 사용한다.
+- PDF 텍스트 추출은 표준 라이브러리로 불가능해 `pypdf`를 추가한다. 이것이 유일한 외부 의존성이며, ar5iv 경로는 HTML이라 표준 라이브러리로 처리한다.
+- `db.py`가 스키마·커넥션·CRUD·트랜잭션을, `fulltext.py`가 전문 취득과 파싱을 전담하고, `server.py`는 Tool 정의와 OpenAlex 호출만 유지한다.
 - `.claude/CLAUDE.md`의 규칙을 따른다. 특히 요청되지 않은 추상화와 자동화 테스트를 추가하지 않는다.
 
 ## Assumptions
@@ -166,10 +179,20 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 - `venue`는 `primary_location.source.display_name` → `primary_location.raw_source_name` → `null` 순으로 폴백한다. 측정 결과 이 폴백이 회수율을 5건 중 3건에서 4건으로 올린다.
 - 초록 복원은 OpenAlex 응답을 다루므로 `server.py`에 둔다. 저장 스키마는 바뀌지 않는다.
 - `openalex_id` 정규화 규칙은 `db.normalize_openalex_id` 하나를 검색·상세 조회·저장이 모두 공유한다.
+- 전문 취득 대상은 `best_oa_location`으로 한정한다. `locations` 전체를 순회하지 않는다.
+- arXiv 논문은 구조가 보존된 ar5iv HTML을 우선하고, 실패하면 PDF로 폴백한다. ar5iv는 arXiv 공식 서비스가 아니다.
+- 전문 캐시는 프로세스 메모리에 최근 8편만 둔다. 디스크에 쓰지 않으므로 스키마와 무관하며 서버 종료와 함께 사라진다.
+- 다운로드 상한은 20MB이며 초과 시 `fetch_failed`를 반환한다.
+- 라이선스 판단은 사용자 몫이다. 서버는 `license` 값을 그대로 전달할 뿐 해석하지 않는다.
 
 ## Open risks
 
 - `mcp==2.0.0` 설치와 `MCPServer` API 동작은 확인했다. 다만 실제 MCP Host를 붙여 LLM이 Tool을 선택·호출하는 종단 흐름은 아직 검증되지 않았다. Tool 설명의 변별력과 `papers` 인자 스키마의 실사용 적합성이 여기서 처음 드러난다.
+- **PDF의 절 경계는 신뢰할 수 없다.** ar5iv는 원문 구조를 그대로 쓰지만 PDF는 평문에서 번호 붙은 제목을 추정한다. 검증 표본에서 ACL Anthology 논문은 19개 절을 올바로 잡았으나, 다른 ACL 논문은 본문의 번호 목록을 절 제목으로 오인해 경계가 어긋났고, AAAI 논문은 제목을 찾지 못해 쪽 묶음으로 폴백했다. `outline_source`로 이를 드러내지만 소비자가 무시하면 잘못된 인용으로 이어진다.
+- OA 커버리지는 절반이다. 표본 125건에서 `pdf_url` 보유 49.6%, `landing_page_url`만 20.0%, OA 경로 없음 30.4%였다. `oa_status`는 `closed 38 / gold 34 / green 23 / bronze 13 / hybrid 11 / diamond 6`.
+- 라이선스가 절반 이상 비어 있다. 표본에서 `license=null` 74건, `cc-by` 계열 48건이었다. 저장하지 않는 결정이 이 위험을 대부분 덮지만, 반환된 전문을 사용자가 어떻게 다루는지는 통제할 수 없다.
+- 전문은 편당 1만 토큰을 넘는다. 절 단위 조회로 완화하지만 LLM이 모든 절을 순회하면 이점이 사라진다.
+- `pypdf`가 첫 외부 의존성이다. 설치 실패 시 PDF 경로 전체가 막히며 ar5iv 경로만 남는다.
 - `abstract_inverted_index`는 단어와 위치만 담고 있어 복원 결과가 원문과 구두점·공백에서 어긋날 수 있다. 의미 파악에는 지장이 없지만 원문 그대로 인용하기에는 부적합하다.
 - OpenAlex가 초록을 제공하지 않는 논문이 있다. 측정 표본에서는 25건 중 3건이었다. 이 경우 비교 근거는 서지 수준에 머문다.
 - 리포트를 열 때마다 상세 조회는 네트워크를 탄다. 오프라인이거나 OpenAlex 장애 시 `cited_title`·`cited_year` 수준으로만 참고문헌을 볼 수 있다.

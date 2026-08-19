@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from mcp.server import MCPServer
 
 import db
+import fulltext
 
 
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
@@ -23,7 +24,8 @@ MAX_PAPER_DETAIL_IDS = 50
 SEARCH_SELECT = (
     "id,display_name,publication_year,doi,authorships,primary_location,cited_by_count,type"
 )
-DETAIL_SELECT = f"{SEARCH_SELECT},abstract_inverted_index"
+DETAIL_SELECT = f"{SEARCH_SELECT},abstract_inverted_index,open_access,best_oa_location"
+FULLTEXT_SELECT = "id,display_name,open_access,best_oa_location"
 
 server = MCPServer(
     name="openalex-paper-search",
@@ -129,10 +131,14 @@ def _work_detail(work: dict[str, Any]) -> dict[str, Any]:
     """비교에 쓸 수 있는 자족적인 서지. 경량 서지에 게재지와 초록을 더한다."""
 
     primary_location = work.get("primary_location") or {}
+    access = work.get("open_access") or {}
     return {
         **_work_summary(work),
         "venue": _venue_name(primary_location),
         "abstract": _restore_abstract(work.get("abstract_inverted_index")),
+        "is_oa": access.get("is_oa"),
+        "oa_status": access.get("oa_status"),
+        "has_fulltext": bool((work.get("best_oa_location") or {}).get("pdf_url")),
     }
 
 
@@ -237,6 +243,94 @@ def _report_summary(report: dict[str, Any]) -> dict[str, Any]:
         "version": report["version"],
         "updated_at": report["updated_at"],
     }
+
+
+@server.tool(structured_output=True)
+def get_paper_fulltext(openalex_id: str, section: str | None = None) -> dict[str, Any]:
+    """OA로 공개된 논문의 전문을 절 단위로 조회한다.
+
+    section을 생략하면 절 목록만 돌려주고, 지정하면 그 절의 본문을 돌려준다.
+    전문은 초록의 수십 배 분량이므로 목록을 먼저 보고 필요한 절만 읽는다.
+
+    취득할 수 없으면 에러가 아니라 available=false와 reason을 돌려준다.
+    이 경우 근거는 초록 수준에 머무르므로 리포트에 그 사실을 밝힌다.
+
+    outline_source가 heuristic이면 PDF 평문에서 절 제목을 추정한 것이라
+    경계가 어긋날 수 있다. 절 하나의 분량이 유난히 짧거나 제목이 문장처럼
+    보이면 인접한 절도 함께 읽어 확인한다. structured면 원문 구조 그대로다.
+
+    Args:
+        openalex_id: 논문의 OpenAlex 식별자. get_papers_by_id의 has_fulltext로
+            전문 취득 가능성을 미리 확인할 수 있다.
+        section: 읽을 절의 id. 생략하면 절 목록을 돌려준다.
+    """
+
+    normalized = db.normalize_openalex_id(openalex_id)
+    if not normalized:
+        return _error("조회할 openalex_id를 입력해 주세요.")
+
+    try:
+        payload = _request_openalex(
+            {"filter": f"openalex_id:{normalized}", "per_page": 1, "select": FULLTEXT_SELECT}
+        )
+    except URLError as error:
+        return _error(_openalex_error_message(error))
+
+    results = payload.get("results", [])
+    if not results:
+        return _error(f"{normalized} 논문을 OpenAlex에서 찾을 수 없습니다.")
+
+    work = results[0]
+    access = work.get("open_access") or {}
+    location = work.get("best_oa_location") or {}
+    unavailable = {
+        "openalex_id": normalized,
+        "title": work.get("display_name"),
+        "available": False,
+        "oa_status": access.get("oa_status"),
+        "landing_page_url": location.get("landing_page_url"),
+    }
+
+    if not access.get("is_oa"):
+        return {**unavailable, "reason": "not_open_access"}
+    if not location.get("pdf_url"):
+        return {**unavailable, "reason": "no_pdf_url"}
+
+    try:
+        document = fulltext.load(normalized, location["pdf_url"])
+    except OSError:
+        return {**unavailable, "reason": "fetch_failed"}
+    except ValueError:
+        return {**unavailable, "reason": "parse_failed"}
+
+    sections = document["sections"]
+    found = {
+        "openalex_id": normalized,
+        "title": work.get("display_name"),
+        "available": True,
+        "source": document["source"],
+        "outline_source": document["outline_source"],
+        "license": location.get("license"),
+        "oa_status": access.get("oa_status"),
+    }
+
+    if section is None:
+        return {
+            **found,
+            "sections": [
+                {"id": item["id"], "title": item["title"], "chars": len(item["text"])}
+                for item in sections
+            ],
+        }
+
+    for item in sections:
+        if item["id"] == section:
+            return {**found, "section": item["id"], "section_title": item["title"], "text": item["text"]}
+
+    return _error(
+        f"{section}번 절을 찾을 수 없습니다."
+        f" 사용 가능한 절: {', '.join(item['id'] for item in sections)}"
+    )
 
 
 @server.tool(structured_output=True)
