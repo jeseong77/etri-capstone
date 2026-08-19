@@ -104,8 +104,10 @@ thead th { border-bottom: 2px solid var(--border); color: var(--text-secondary);
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.muted { color: var(--text-muted); }
 td.nowrap, th.nowrap { white-space: nowrap; }
-/* 제목은 길어서 줄바꿈이 필요하지만, 한 단어씩 쪼개지지 않을 만큼 폭을 확보한다. */
+/* 제목과 게재처는 길어서 줄바꿈이 필요하지만, 한 단어씩 쪼개지지 않을 만큼
+   폭을 확보한다. 폭을 안 주면 낱말마다 줄이 바뀌어 읽기 어렵다. */
 th[scope="row"] { min-width: 190px; }
+td.venue { min-width: 150px; }
 tbody tr:last-child th, tbody tr:last-child td { border-bottom: none; }
 
 /* ---------- 논문별 주제와 기여 ---------- */
@@ -137,7 +139,7 @@ tbody tr:last-child th, tbody tr:last-child td { border-bottom: none; }
   body { max-width: none; padding: 0; font-size: 10.5pt; }
   .table-scroll { overflow: visible; }
   table { min-width: 0; font-size: 8.5pt; }
-  th[scope="row"] { min-width: 0; }
+  th[scope="row"], td.venue { min-width: 0; }
   .report-header h1 { font-size: 18pt; }
   /* 표의 한 줄이나 그래프가 페이지 경계에서 잘리지 않게 한다. */
   figure, tr, thead { break-inside: avoid; }
