@@ -44,8 +44,25 @@ def _inline(text: str) -> str:
     text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
     text = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", text)
-    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', text)
+    text = re.sub(LINK_PATTERN, _link, text)
     return text
+
+
+# 주소 안에 괄호가 한 겹 들어가도 끝까지 읽는다. 위키백과나 일부 DOI 주소에는
+# Segmentation_(image) 처럼 괄호가 들어 있어서, 첫 닫는 괄호에서 멈추면 잘린다.
+LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(((?:[^()]|\([^()]*\))*)\)")
+
+# 링크로 허용할 주소 종류. javascript: 같은 것을 그대로 두면 리포트 파일을
+# 열어 본 사람이 눌렀을 때 스크립트가 실행된다.
+SAFE_LINK_PREFIXES = ("http://", "https://", "mailto:", "#", "/")
+
+
+def _link(match: re.Match[str]) -> str:
+    label, url = match.group(1), match.group(2).strip()
+    if not url.lower().startswith(SAFE_LINK_PREFIXES):
+        # 허용하지 않는 주소는 링크로 만들지 않고 원래 글자를 그대로 남긴다.
+        return match.group(0)
+    return '<a href="%s">%s</a>' % (url, label)
 
 
 def md_to_html(markdown: str) -> str:
@@ -284,6 +301,26 @@ def to_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+TOKEN_PATTERN = re.compile(r"\{\{([A-Z_]+)\}\}")
+
+
+def _fill(template: str, values: dict[str, str]) -> str:
+    """골격의 토큰을 값으로 바꾼다.
+
+    골격 전체를 한 번만 훑는다. 값을 넣은 뒤 다시 훑으면 리포트 본문에 적힌
+    {{...}} 글자까지 토큰으로 오해해서, 본문에 그래프가 끼어들거나 채우지
+    못한 토큰이 있다며 내보내기가 실패한다.
+    """
+
+    def pick(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if token not in values:
+            raise ValueError("골격에 알 수 없는 토큰이 있습니다: {{%s}}" % token)
+        return values[token]
+
+    return TOKEN_PATTERN.sub(pick, template)
+
+
 def to_html(report: dict[str, Any], generated_at: str) -> str:
     papers = report["papers"]
     template = TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -303,14 +340,7 @@ def to_html(report: dict[str, Any], generated_at: str) -> str:
         "PAPER_NOTES": paper_notes(papers),
         "GENERATED_AT": _esc(stamp),
     }
-    filled = template
-    for token, value in values.items():
-        filled = filled.replace("{{%s}}" % token, value)
-
-    leftover = re.findall(r"\{\{[A-Z_]+\}\}", filled)
-    if leftover:
-        raise ValueError("채우지 못한 템플릿 토큰이 있습니다: %s" % ", ".join(sorted(set(leftover))))
-    return filled
+    return _fill(template, values)
 
 
 def export(report: dict[str, Any], fmt: str, generated_at: str) -> dict[str, Any]:

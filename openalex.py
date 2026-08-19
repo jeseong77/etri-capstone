@@ -38,6 +38,14 @@ class OpenAlexError(Exception):
         self.retryable = retryable
 
 
+class PaperNotFound(OpenAlexError):
+    """요청한 논문이 OpenAlex에 없을 때 올린다.
+
+    없는 논문과 하루 사용량 초과는 다르게 다뤄야 한다. 둘을 한 종류로 묶으면
+    사용량이 떨어졌을 때도 논문이 없다고 보고하게 된다.
+    """
+
+
 def _is_budget_exhausted(error: HTTPError, body: bytes) -> bool:
     """이 429가 하루 예산을 다 썼다는 뜻인지 판별한다.
 
@@ -87,7 +95,7 @@ def _request(url: str) -> dict[str, Any]:
                 ) from error
             if error.code == 404:
                 # 404 본문은 JSON이 아니라 HTML이므로 파싱하지 않는다.
-                raise OpenAlexError("OpenAlex에서 해당 논문을 찾을 수 없습니다.") from error
+                raise PaperNotFound("OpenAlex에서 해당 논문을 찾을 수 없습니다.") from error
             raise OpenAlexError(
                 "OpenAlex가 HTTP %d 응답을 반환했습니다." % error.code
             ) from error
@@ -137,11 +145,20 @@ def _entity_path(identifier: str) -> str:
 
 
 def _year_filter(from_year: int | None, to_year: int | None) -> str | None:
-    """발행 연도 조건을 OpenAlex filter 문법으로 만든다."""
+    """발행 연도 조건을 OpenAlex filter 문법으로 만든다.
+
+    앞뒤가 뒤집힌 범위를 그대로 보내면 결과가 0건으로 와서, 그 주제에 논문이
+    없는 것처럼 보인다. 그래서 뒤집혔으면 바로 알려준다.
+    """
     if from_year is None and to_year is None:
         return None
     start = from_year if from_year is not None else 1000
     end = to_year if to_year is not None else 3000
+    if start > end:
+        raise ValueError(
+            "from_year(%d)가 to_year(%d)보다 큽니다. 앞 연도가 더 작아야 합니다."
+            % (start, end)
+        )
     return "publication_year:%d-%d" % (start, end)
 
 
@@ -222,13 +239,16 @@ def fetch_many(
     id 하나씩 받는 경로가 무료라서 그쪽을 쓴다. 묶어서 받는 filter 경로는
     요청 수는 적지만 크레딧을 쓰고 예산이 없으면 아무것도 못 받는다.
     받은 논문과 못 받은 id를 함께 돌려준다. 순서는 넘긴 순서를 지킨다.
+
+    없는 논문만 건너뛴다. 사용량 초과나 연결 실패는 그대로 올려보낸다.
+    그것까지 삼키면 사용량이 떨어졌을 때 논문이 없다고 잘못 보고하게 된다.
     """
     works: list[dict[str, Any]] = []
     missing: list[str] = []
     for openalex_id in openalex_ids:
         try:
             works.append(fetch_one(openalex_id, api_key=api_key))
-        except OpenAlexError:
+        except PaperNotFound:
             missing.append(short_id(openalex_id))
     return works, missing
 

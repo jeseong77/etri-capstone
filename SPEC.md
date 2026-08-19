@@ -324,10 +324,15 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
 - **갱신은 `main_topic`, `contribution`, `annotated_at`을 건드리지 않는다.** 이 세 값은
   OpenAlex가 아니라 LLM이 쓴 것이므로, 지표를 다시 받아올 때 함께 지워지면 사람이 쓴
   해석이 사라진다. `abstract`는 비어 있을 때만 채운다.
-- OpenAlex `openalex_id` OR 필터는 값 100개까지 받는다. 실측에서 100개는 200,
-  150개는 400과 함께 "Decrease values to 100 or below" 안내가 왔다. 따라서 id를
-  묶어 조회하는 모든 경로는 100건씩 나눈다. `refresh_all_papers`,
-  `save_report`, `add_report_papers`가 해당된다.
+- OpenAlex는 요청 종류마다 사용량을 다르게 매긴다. 실측한 값은 검색이 $0.001,
+  id 묶음 조회가 $0.0001, DOI 조회가 $0.0001, **id 하나 조회가 $0**이다. 익명
+  사용자의 하루 한도는 $0.10(크레딧 1000)이고 UTC 자정에 초기화된다.
+- 그래서 여러 논문을 받아올 때 id 묶음 필터를 쓰지 않고 id 하나씩 받는다.
+  요청 수는 늘지만 사용량을 쓰지 않아 하루 한도에 걸리지 않는다. 대신 한 건에
+  0.5초쯤 걸리므로 `compare_papers`는 한 번에 25건까지만 받는다.
+- 사용량이 떨어졌을 때의 429는 기다려도 풀리지 않으므로 재시도하지 않는다.
+  응답 본문의 "Insufficient budget"과 `X-RateLimit-Remaining: 0` 헤더로
+  혼잡 429와 구분하고, `X-RateLimit-Reset`으로 초기화까지 남은 시간을 알린다.
 - 내보낸 파일은 `OPENALEX_EXPORT_DIR`이 지정한 디렉토리에 쓰고 기본값은 저장소
   루트의 `exports/`다. 파일명은 `report-<id>-<제목 slug>.<확장자>` 형태로 만든다.
   같은 리포트를 다시 내보내면 덮어쓴다.
@@ -362,7 +367,7 @@ HTML로 바꿀 때 `<`, `>`, `&`는 반드시 escape한다.
 | `update_report`에 `title`과 `body_markdown` 둘 다 생략 | 변경할 내용이 없다고 안내 |
 | `remove_report_papers`로 마지막 논문 제거 시도 | 거부. FR5의 최소 1건 규칙을 지킨다 |
 | `add_report_papers`에 이미 연결된 id | 오류가 아니라 건너뛰고, 실제 추가된 건수를 반환 |
-| `compare_papers`에 id 100개 초과 | 거부하고 100개 이하로 나눠 달라고 안내 |
+| `compare_papers`에 id 25개 초과 | 거부하고 25개 이하로 나눠 달라고 안내 |
 | `export_report`에 `md`/`html` 아닌 `format` | 지원하는 형식을 알려주고 거부 |
 | 내보내기 디렉토리를 만들 수 없음 | 경로와 함께 실패 이유를 안내 |
 | Host가 sampling 미지원 | 저장하지 않고 재료와 안내를 반환. `annotate_paper` 또는 `save_comparison`을 쓰라고 알림 |

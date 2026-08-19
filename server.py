@@ -27,8 +27,11 @@ import report_render
 
 DEFAULT_RESULT_LIMIT = 5
 MAX_RESULT_LIMIT = 10
-MAX_COMPARE_IDS = 100
 SUMMARY_MAX_TOKENS = 500
+
+# 비교는 논문을 하나씩 받아온다. 한 건에 0.5초쯤 걸리므로 25건이면 십여 초다.
+# 이보다 크게 두면 Host가 기다리다 끊어 버리고 받아둔 것도 남지 않는다.
+MAX_COMPARE_IDS = 25
 
 server = MCPServer(
     name="openalex-research",
@@ -60,6 +63,20 @@ def _store_paper(openalex_id: str) -> int:
     """OpenAlex에서 논문을 받아 저장하고 paper_id를 돌려준다."""
     work = openalex.fetch_one(openalex_id, api_key=_api_key())
     return db.upsert_paper(openalex.to_paper_fields(work))
+
+
+def _store_papers(openalex_ids: list[str]) -> list[int]:
+    """여러 논문을 받아 저장하고 paper_id 목록을 돌려준다.
+
+    먼저 전부 받아온 다음에 저장한다. 받으면서 바로 저장하면 중간에 하나가
+    실패했을 때 앞의 몇 건만 저장된 채로 남아, 어떤 리포트도 참조하지 않는
+    논문이 목록에 끼게 된다.
+    """
+    works = [
+        openalex.fetch_one(openalex_id, api_key=_api_key())
+        for openalex_id in openalex_ids
+    ]
+    return [db.upsert_paper(openalex.to_paper_fields(work)) for work in works]
 
 
 # ---------------------------------------------------------------- 검색
@@ -152,7 +169,7 @@ def compare_papers(openalex_ids: list[str]) -> dict[str, Any]:
     보정한 인용 지수이고, preprint에는 값이 없어 null로 온다.
 
     Args:
-        openalex_ids: 비교할 논문 id 목록. 100개까지.
+        openalex_ids: 비교할 논문 id 목록. 25개까지.
     """
     if len(openalex_ids) > MAX_COMPARE_IDS:
         return {
@@ -586,7 +603,7 @@ def save_report(
         return {"error": "제목과 본문이 모두 필요합니다."}
 
     def run() -> dict[str, Any]:
-        paper_ids = [_store_paper(openalex_id) for openalex_id in openalex_ids]
+        paper_ids = _store_papers(openalex_ids)
         return db.get_report(db.save_report(title.strip(), body_markdown, paper_ids))
 
     return _guard(run)
@@ -651,7 +668,7 @@ def add_report_papers(report_id: int, openalex_ids: list[str]) -> dict[str, Any]
         return {"error": "더할 논문 id를 넣어 주세요."}
 
     def run() -> dict[str, Any]:
-        paper_ids = [_store_paper(openalex_id) for openalex_id in openalex_ids]
+        paper_ids = _store_papers(openalex_ids)
         added = db.add_report_papers(report_id, paper_ids)
         return {"report_id": report_id, "added": added, "report": db.get_report(report_id)}
 
