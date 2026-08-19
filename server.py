@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -13,6 +14,7 @@ from mcp.server import MCPServer
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
 DEFAULT_RESULT_LIMIT = 5
 MAX_RESULT_LIMIT = 10
+RETRY_DELAYS_SECONDS = (1, 3, 6)
 
 server = MCPServer(
     name="openalex-paper-search",
@@ -31,6 +33,25 @@ def _author_names(authorships: list[dict[str, Any]]) -> list[str]:
     return names
 
 
+def _fetch_works(url: str) -> dict[str, Any]:
+    """OpenAlex에 요청하고 응답 본문을 반환한다.
+
+    OpenAlex는 익명 요청에 간헐적으로 429를 반환하므로 지연을 두고 재시도한다.
+    """
+
+    request = Request(url, headers={"User-Agent": "etri-capstone/1.0"})
+    last_attempt_index = len(RETRY_DELAYS_SECONDS)
+
+    for attempt_index in range(last_attempt_index + 1):
+        try:
+            with urlopen(request, timeout=20) as response:
+                return json.load(response)
+        except HTTPError as error:
+            if error.code != 429 or attempt_index == last_attempt_index:
+                raise
+            time.sleep(RETRY_DELAYS_SECONDS[attempt_index])
+
+
 def _search_openalex(title: str, limit: int) -> dict[str, Any]:
     params = {
         "search": title,
@@ -43,18 +64,19 @@ def _search_openalex(title: str, limit: int) -> dict[str, Any]:
     if api_key:
         params["api_key"] = api_key
 
-    request = Request(
-        f"{OPENALEX_WORKS_URL}?{urlencode(params)}",
-        headers={"User-Agent": "etri-capstone/1.0"},
-    )
-
     try:
-        with urlopen(request, timeout=20) as response:
-            payload = json.load(response)
+        payload = _fetch_works(f"{OPENALEX_WORKS_URL}?{urlencode(params)}")
     except HTTPError as error:
+        if error.code == 429:
+            message = (
+                "OpenAlex 익명 검색이 일시적으로 제한되었습니다. "
+                "잠시 후 다시 시도하거나 OPENALEX_API_KEY를 설정해 주세요."
+            )
+        else:
+            message = f"OpenAlex가 HTTP {error.code} 응답을 반환했습니다."
         return {
             "query": title,
-            "error": f"OpenAlex가 HTTP {error.code} 응답을 반환했습니다.",
+            "error": message,
             "papers": [],
         }
     except URLError as error:
