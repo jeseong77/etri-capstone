@@ -1,12 +1,8 @@
 {
   "mcpServers": {
     "openalex-research": {
-      "type": "stdio",
-      "command": ".venv/bin/python",
-      "args": [
-        "server.py"
-      ],
-      "env": {}
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp"
     }
   }
 }

@@ -61,7 +61,19 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## MCP Server 실행
+## 웹 앱 빌드
+
+Server가 리포트 뷰어를 함께 서빙한다. 처음 한 번은 빌드가 필요하다.
+
+```bash
+cd web
+npm install
+npm run build
+```
+
+Node 18 이상이 필요하다. 빌드 산출물이 없으면 Server는 안내 문구와 함께 404를 반환한다.
+
+## Server 실행
 
 ```bash
 python server.py
@@ -73,11 +85,34 @@ Windows PowerShell:
 .\.venv\Scripts\python.exe server.py
 ```
 
-MCP Host는 위 명령으로 Server를 실행하고 표준 입력과 표준 출력을 통해 통신한다.
+Server는 한 프로세스에서 세 가지를 서빙하며 종료할 때까지 상주한다.
+
+```text
+http://127.0.0.1:8765/        리포트 뷰어
+http://127.0.0.1:8765/api/    REST API
+http://127.0.0.1:8765/mcp     MCP
+```
+
+포트를 바꾸려면 실행 환경의 `RESEARCH_HTTP_PORT` 값을 지정한다. `127.0.0.1`에만 바인딩하므로 다른 기기에서는 접근할 수 없다.
+
+## 리포트 뷰어
+
+브라우저에서 `http://127.0.0.1:8765`를 열면 저장된 리포트 목록이 보이고, 항목을 누르면 상세 페이지로 이동해 본문과 참고문헌을 확인할 수 있다. 참고문헌은 저장된 인용 시점 정보를 보여주며 OpenAlex 링크로 연결된다.
+
+조회 전용이다. 리포트 생성·수정·삭제는 MCP Tool로만 할 수 있다.
+
+프런트엔드를 고칠 때는 개발 서버를 쓴다. `/api` 요청은 상주 서버로 프록시된다.
+
+```bash
+cd web
+npm run dev
+```
 
 ## MCP Host 등록
 
 저장소 루트의 `.mcp.json`에 Server가 등록되어 있다. Claude Code는 실행한 디렉터리를 기준으로 설정을 찾으므로 **저장소 루트에서 세션을 열어야** 인식된다.
+
+Server가 상주 방식이라 **먼저 `python server.py`로 띄워두어야 한다.** 꺼져 있으면 Claude 세션에서 Tool이 보이지 않는다.
 
 ```bash
 cd etri-capstone
@@ -92,7 +127,7 @@ claude
 claude mcp list
 ```
 
-`.mcp.json`은 `.venv/bin/python`을 상대 경로로 참조한다. 위의 준비 절차대로 가상환경을 만들었다면 추가 설정 없이 동작한다. API 키는 `.env`에서 읽으므로 `.mcp.json`에 넣지 않는다.
+`.mcp.json`은 상주 중인 Server의 주소를 가리킨다. API 키는 `.env`에서 읽으므로 `.mcp.json`에 넣지 않는다.
 
 ## 제공 Tool
 

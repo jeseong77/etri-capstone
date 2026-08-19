@@ -12,6 +12,8 @@ AI가 생성한 리포트를 SQLite에 보존하고, 목록 조회·불러오기
 
 OA로 공개된 논문에 한해 전문을 절 단위로 조회할 수 있게 한다. 전문은 저장하지 않는다.
 
+저장된 리포트를 브라우저에서 확인할 수 있게 한다. Server를 상주시켜 MCP와 웹이 같은 프로세스에서 같은 DB를 본다.
+
 ## Non-goals
 
 - 검색 응답에 초록을 싣는 것. 연도 범위 필터와 피인용순 정렬도 범위 밖이다. 후보 선별용 경량 메타데이터(`cited_by_count`, `type`) 추가만 범위에 포함한다.
@@ -20,6 +22,9 @@ OA로 공개된 논문에 한해 전문을 절 단위로 조회할 수 있게 �
 - 전문의 로컬 저장. 조회 시점에만 반환하며 SQLite 스키마는 바꾸지 않는다.
 - OA가 아닌 논문의 전문 취득. 페이월 우회는 하지 않는다.
 - 표·수식·그림의 구조 복원과 참고문헌 목록 파싱.
+- 웹에서의 리포트 생성·수정·삭제. 상태를 바꾸는 경로는 MCP Tool만 갖는다.
+- 개정 이력의 웹 노출과 상세 페이지에서의 OpenAlex 실시간 조회.
+- 인증·권한·다중 사용자. `127.0.0.1`에만 바인딩한다.
 - Soft delete 및 휴지통.
 - 리포트 본문 전문 검색(FTS5).
 - 다중 사용자, 인증, 동시 접근 제어.
@@ -48,6 +53,39 @@ OA로 공개된 논문에 한해 전문을 절 단위로 조회할 수 있게 �
 5. 버전 복원은 되감기가 아니라 새 개정이다. v7에서 v1을 복원하면 v7이 스냅샷되고 결과는 v8이 된다.
 6. 리포트 삭제는 물리 삭제이며 참고문헌·태그·개정 이력이 CASCADE로 함께 사라진다.
 7. 목록 조회는 상태와 태그로 필터할 수 있다.
+
+## 전송 구조
+
+`server.py`는 stdio가 아니라 HTTP로 상주한다. 한 프로세스가 세 가지를 서빙한다.
+
+```text
+http://127.0.0.1:8765/mcp        MCP (streamable-http)
+http://127.0.0.1:8765/api/...    REST
+http://127.0.0.1:8765/           React 앱
+```
+
+stdio 모드는 제거한다. 남겨두면 두 경로를 동시에 띄워 같은 `reports.db`를 여는 사고가 가능해지고, 단일 프로세스 전제라 WAL을 켜지 않는다는 가정이 조용히 깨진다. 대가로 Host가 서버를 자동으로 띄우지 않으므로, 서버가 꺼져 있으면 Claude 세션에서 Tool이 보이지 않는다.
+
+## API contracts
+
+읽기 전용 두 개다. MCP Tool은 LLM이 읽을 `error` dict를 돌려주지만, REST는 HTTP 상태 코드를 쓴다. 소비자가 다르므로 계약도 다르다.
+
+| 메서드 | 경로 | 질의 | 반환 |
+|---|---|---|---|
+| GET | `/api/reports` | `status`, `tag`, `limit`, `offset` | 요약 목록 (본문 제외) |
+| GET | `/api/reports/{id}` | — | 본문 + 참고문헌 + 태그 |
+
+- 없는 리포트는 `404`, 허용되지 않는 `status`나 정수가 아닌 `limit`/`offset`은 `400`이다.
+- 참고문헌 항목에 `openalex_url`을 덧붙인다. 식별자로 조합할 뿐 외부 호출은 하지 않는다.
+
+## 화면
+
+| 경로 | 내용 |
+|---|---|
+| `/` | 리포트 목록. 제목·연구 질문·상태·버전·태그·수정 시각 |
+| `/reports/:id` | 제목·메타·연구 질문·본문·참고문헌 |
+
+본문은 Markdown 원문 그대로 표시한다. 렌더러를 붙이지 않아 의존성이 늘지 않는다.
 
 ## Tool contracts
 
@@ -159,13 +197,23 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 17. `oa_status`가 `closed`인 논문에서 `available:false`, `reason:not_open_access`가 반환된다.
 18. `get_papers_by_id`의 `has_fulltext`가 실제 전문 취득 가능 여부와 일치한다.
 19. 전문 기능 추가 후에도 SQLite 테이블과 컬럼이 달라지지 않는다.
+20. `python server.py` 하나로 MCP·REST·정적 파일이 모두 서빙된다.
+21. Claude 세션이 `http` 전송으로 붙어 Tool 11종을 그대로 쓴다.
+22. `GET /api/reports`가 본문 없이 목록을 돌려주고 `status`·`tag` 필터가 동작한다.
+23. 없는 리포트는 `404`, 잘못된 질의 인자는 `400`을 돌려준다.
+24. 브라우저에서 목록을 열고 항목을 클릭하면 상세로 이동해 본문과 참고문헌이 보인다.
+25. `/reports/1`을 주소창에 직접 입력해도 페이지가 뜬다.
+26. 참고문헌의 OpenAlex 링크가 올바른 주소로 열린다.
+27. 서버가 외부 네트워크 없이도 목록·상세를 서빙한다.
 
 ## Constraints
 
 - Python 3.10 이상, `mcp==2.0.0`, `stdio` 전송.
 - 영속성은 표준 라이브러리 `sqlite3`만 사용한다.
 - PDF 텍스트 추출은 표준 라이브러리로 불가능해 `pypdf`를 추가한다. 이것이 유일한 외부 의존성이며, ar5iv 경로는 HTML이라 표준 라이브러리로 처리한다.
-- `db.py`가 스키마·커넥션·CRUD·트랜잭션을, `fulltext.py`가 전문 취득과 파싱을 전담하고, `server.py`는 Tool 정의와 OpenAlex 호출만 유지한다.
+- `db.py`가 스키마·커넥션·CRUD·트랜잭션을, `fulltext.py`가 전문 취득과 파싱을 전담하고, `server.py`는 Tool 정의와 OpenAlex 호출, REST 라우트, 정적 서빙을 맡는다.
+- 웹 서버에 Python 의존성을 추가하지 않는다. `starlette`와 `uvicorn`이 `mcp`의 의존성으로 이미 설치되어 있다.
+- 프런트엔드는 `web/` 아래 Vite + React로 두고 빌드 산출물을 `server.py`가 정적 서빙한다. `web/node_modules/`와 `web/dist/`는 추적하지 않는다.
 - `.claude/CLAUDE.md`의 규칙을 따른다. 특히 요청되지 않은 추상화와 자동화 테스트를 추가하지 않는다.
 
 ## Assumptions
@@ -174,7 +222,12 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 - `openalex_id`는 `W2741809807` 형태로 정규화해 저장한다. OpenAlex는 `https://openalex.org/W...` 전체 URL을 반환하므로 저장 직전에 접두어를 제거한다.
 - OpenAlex API 키는 `OPENALEX_API_KEY` 환경변수로 읽는다. 저장소 루트에 `.env`가 있으면 Server 기동 시 표준 라이브러리 로더가 읽어 채우며, 실행 환경이 이미 넘긴 값이 우선한다. dotenv 의존성은 추가하지 않는다. `.env`는 `.gitignore`에 포함되어 커밋되지 않는다.
 - 타임스탬프는 SQLite `CURRENT_TIMESTAMP`가 만드는 UTC 문자열을 그대로 쓴다.
-- 단일 프로세스·단일 클라이언트 전제이므로 WAL 모드를 켜지 않는다.
+- MCP와 웹이 한 프로세스이므로 단일 프로세스 전제가 유지되고, WAL 모드를 켜지 않는다.
+- REST 핸들러는 Tool 함수가 아니라 `db.py`를 직접 쓴다. Tool의 반환은 LLM용 요약과 에러 dict라 REST 계약과 맞지 않는다.
+- HTTP 포트는 8765이며 `RESEARCH_HTTP_PORT`로 덮어쓸 수 있다.
+- SPA 경로는 `/`와 `/reports/{id}`만 `index.html`로 넘긴다. 전역 catch-all을 두면 `/mcp`와 `/api`를 가릴 위험이 있다.
+- 개발 중에는 Vite 개발 서버가 `/api`를 8765로 프록시한다. 브라우저 기준 동일 출처라 CORS 설정이 없다.
+- React는 JavaScript(JSX)로 작성한다.
 - 한 번에 조회할 식별자 상한은 50개다. 초과하면 잘라내지 않고 `error`를 반환한다.
 - `venue`는 `primary_location.source.display_name` → `primary_location.raw_source_name` → `null` 순으로 폴백한다. 측정 결과 이 폴백이 회수율을 5건 중 3건에서 4건으로 올린다.
 - 초록 복원은 OpenAlex 응답을 다루므로 `server.py`에 둔다. 저장 스키마는 바뀌지 않는다.
@@ -192,6 +245,10 @@ CREATE INDEX idx_report_tags_tag     ON report_tags(tag);
 - OA 커버리지는 절반이다. 표본 125건에서 `pdf_url` 보유 49.6%, `landing_page_url`만 20.0%, OA 경로 없음 30.4%였다. `oa_status`는 `closed 38 / gold 34 / green 23 / bronze 13 / hybrid 11 / diamond 6`.
 - 라이선스가 절반 이상 비어 있다. 표본에서 `license=null` 74건, `cc-by` 계열 48건이었다. 저장하지 않는 결정이 이 위험을 대부분 덮지만, 반환된 전문을 사용자가 어떻게 다루는지는 통제할 수 없다.
 - 전문은 편당 1만 토큰을 넘는다. 절 단위 조회로 완화하지만 LLM이 모든 절을 순회하면 이점이 사라진다.
+- **서버가 꺼져 있으면 Claude 세션에서 Tool이 사라진다.** stdio 시절 Host가 보장하던 가용성이 사람 손으로 넘어왔다.
+- 빌드 산출물이 없으면 `/`가 안내 문구와 함께 404를 낸다. `npm run build`를 잊는 경우가 생긴다.
+- 인증이 없으므로 같은 머신의 다른 프로세스는 리포트를 읽을 수 있다. `127.0.0.1` 바인딩으로 외부 접근만 막는다.
+- npm 생태계 도입으로 실습자가 Python과 Node 두 환경을 준비해야 한다.
 - `pypdf`가 첫 외부 의존성이다. 설치 실패 시 PDF 경로 전체가 막히며 ar5iv 경로만 남는다.
 - `abstract_inverted_index`는 단어와 위치만 담고 있어 복원 결과가 원문과 구두점·공백에서 어긋날 수 있다. 의미 파악에는 지장이 없지만 원문 그대로 인용하기에는 부적합하다.
 - OpenAlex가 초록을 제공하지 않는 논문이 있다. 측정 표본에서는 25건 중 3건이었다. 이 경우 비교 근거는 서지 수준에 머문다.

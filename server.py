@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from mcp.server import MCPServer
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse
 
 import db
 import fulltext
@@ -26,6 +27,11 @@ SEARCH_SELECT = (
 )
 DETAIL_SELECT = f"{SEARCH_SELECT},abstract_inverted_index,open_access,best_oa_location"
 FULLTEXT_SELECT = "id,display_name,open_access,best_oa_location"
+
+HTTP_HOST = "127.0.0.1"
+DEFAULT_HTTP_PORT = 8765
+WEB_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "dist")
+REPORT_STATUSES = ("draft", "final")
 
 server = MCPServer(
     name="openalex-paper-search",
@@ -534,7 +540,86 @@ def restore_report_revision(report_id: int, version: int) -> dict[str, Any]:
     return {**_report_summary(report), "restored_from": version}
 
 
+def _with_openalex_urls(report: dict[str, Any]) -> dict[str, Any]:
+    """참고문헌에 OpenAlex 링크를 붙인다. 식별자로 조합할 뿐 외부 호출은 하지 않는다."""
+
+    return {
+        **report,
+        "papers": [
+            {**paper, "openalex_url": f"https://openalex.org/{paper['openalex_id']}"}
+            for paper in report["papers"]
+        ],
+    }
+
+
+@server.custom_route("/api/reports", methods=["GET"])
+async def api_list_reports(request):
+    params = request.query_params
+    status = params.get("status") or None
+    if status is not None and status not in REPORT_STATUSES:
+        return JSONResponse(
+            {"error": f"status는 {' 또는 '.join(REPORT_STATUSES)}여야 합니다."}, status_code=400
+        )
+
+    try:
+        limit = int(params.get("limit", DEFAULT_REPORT_LIST_LIMIT))
+        offset = int(params.get("offset", 0))
+    except ValueError:
+        return JSONResponse({"error": "limit과 offset은 정수여야 합니다."}, status_code=400)
+
+    reports = db.list_reports(
+        status=status,
+        tag=params.get("tag") or None,
+        limit=max(1, min(limit, MAX_REPORT_LIST_LIMIT)),
+        offset=max(0, offset),
+    )
+    return JSONResponse({"count": len(reports), "reports": reports})
+
+
+@server.custom_route("/api/reports/{report_id:int}", methods=["GET"])
+async def api_get_report(request):
+    report = db.get_report(request.path_params["report_id"])
+    if report is None:
+        return JSONResponse({"error": "리포트를 찾을 수 없습니다."}, status_code=404)
+    return JSONResponse(_with_openalex_urls(report))
+
+
+def _index_response():
+    index = os.path.join(WEB_DIST, "index.html")
+    if not os.path.exists(index):
+        return PlainTextResponse(
+            "웹 앱이 아직 빌드되지 않았습니다. web 폴더에서 npm install 과 npm run build 를 실행하세요.",
+            status_code=404,
+        )
+    return FileResponse(index)
+
+
+@server.custom_route("/", methods=["GET"])
+async def web_index(request):
+    return _index_response()
+
+
+@server.custom_route("/reports/{report_id:int}", methods=["GET"])
+async def web_report(request):
+    """새로고침이나 주소 직접 입력도 앱으로 넘긴다. 경로 해석은 브라우저가 한다."""
+
+    return _index_response()
+
+
+@server.custom_route("/assets/{asset:path}", methods=["GET"])
+async def web_asset(request):
+    root = os.path.join(WEB_DIST, "assets")
+    path = os.path.normpath(os.path.join(root, request.path_params["asset"]))
+    if not path.startswith(root + os.sep) or not os.path.isfile(path):
+        return PlainTextResponse("찾을 수 없습니다.", status_code=404)
+    return FileResponse(path)
+
+
 if __name__ == "__main__":
     _load_env_file()
     db.initialize()
-    server.run(transport="stdio")
+    server.run(
+        transport="streamable-http",
+        host=HTTP_HOST,
+        port=int(os.getenv("RESEARCH_HTTP_PORT", DEFAULT_HTTP_PORT)),
+    )
